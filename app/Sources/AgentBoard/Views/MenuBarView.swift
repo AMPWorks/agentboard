@@ -238,7 +238,7 @@ struct MenuBarView: View {
             // An action from before this open is already in the live list.
             appliedOwnAction = store.lastOwnAction?.sequence ?? 0
             recheckPointer()
-            store.setVisible(true)
+            store.setVisible(true, .popover)
             // Every popover open counts as seeing the board.
             attention.popoverDidAppear()
             keyMonitor.start(
@@ -269,7 +269,7 @@ struct MenuBarView: View {
             pointerInside = false
             menuOpen = false
             hold = PopoverHold()
-            store.setVisible(false)
+            store.setVisible(false, .popover)
             attention.popoverDidDisappear()
             keyMonitor.stop()
         }

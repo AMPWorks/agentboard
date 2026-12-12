@@ -8,16 +8,18 @@ struct AgentBoardApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuBarView(store: store, attention: attention)
+            ShownWindowContent { MenuBarView(store: store, attention: attention) }
         } label: {
             MenuBarLabel(store: store, attention: attention)
         }
         .menuBarExtraStyle(.window)
 
         Window("AgentBoard Dashboard", id: DashboardWindowController.windowID) {
-            DashboardView(store: store)
-                .onAppear { store.setVisible(true) }
-                .onDisappear { store.setVisible(false) }
+            ShownWindowContent {
+                DashboardView(store: store)
+                    .onAppear { store.setVisible(true, .dashboard) }
+                    .onDisappear { store.setVisible(false, .dashboard) }
+            }
         }
         .windowResizability(.contentSize)
         .defaultSize(width: 900, height: 560)
@@ -28,7 +30,7 @@ struct AgentBoardApp: App {
         .defaultSize(width: 880, height: 620)
 
         Settings {
-            SettingsView(store: store)
+            ShownWindowContent { SettingsView(store: store) }
         }
     }
 }
