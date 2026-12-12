@@ -1221,3 +1221,36 @@ entry, kept when re-pairing, never touched by sync), else the name the Mac sends
 name; `peers[]` gains additive `own_name` and `alias`. Macs stay told apart by id. `add --name`
 unlike the code's sets the alias; an older `set --name` is not migrated (the config can't tell
 it from the code's) and gives way to the synced name; `--alias` sets it again.
+
+## 2026-12-12 16:51:04 UTC — Closed windows no longer re-render, which leaked memory in SwiftUI
+
+A long-running app grew to gigabytes. A heap summary showed nearly all of it was Observation
+tracking state (`ObservationTracking` id and entry dictionaries, `Set<AnyKeyPath>`, closure
+contexts) that was never released. Allocation stacks traced it to SwiftUI's
+`RevealInteractionBridge.observeTapState()`, which installs a `withObservationTracking` on each
+`NSHostingView` preferences change. Attaching lldb showed that every leaking hosting view was in a
+window that was not visible: the closed dashboard, Settings, and the hidden `MenuBarExtra` panel.
+SwiftUI keeps those windows and their views alive after they close. Their views keep observing
+`SnapshotStore` and re-render on every poll, and a registration made in a hidden window never
+fires, so it is never removed. Visible windows and the menu bar label do not leak. The leak only
+starts once a window has been opened and closed, which is why a fresh launch looked clean.
+
+The app cannot change SwiftUI, so it stops rendering into hidden windows. `ShownWindowContent`
+wraps the popover, dashboard and Settings content and keeps it in the tree only while the window
+is shown. It follows SwiftUI's appear and disappear, plus AppKit's occlusion, miniaturize and
+close notifications for an `orderOut` SwiftUI does not report (the hotkey's toggle). While a
+window is hidden, a clear placeholder at the content's last size keeps the `.contentSize`
+dashboard and the popover panel at their frame. The trade-off is that per-open view state is
+rebuilt on each open. The popover already reset most of it in `onAppear`, and the selection,
+query and Settings tab live outside the views. The Help window does not observe the store and is
+left as is. Moving the menu bar icon to a hand-made `NSStatusItem` was considered and dropped:
+the label is always visible, and it never leaked.
+
+Review follow-up: the store tracks visible surfaces as a set (`VisibleSurfaces`), not a count, so
+a disappear reported twice for the dashboard (its window closing and its content leaving the tree)
+cannot drop the store to the slow poll while the popover is open. The reader also reads its
+window once just after attaching, for a window that comes up hidden with no notification after
+(the dashboard restored minimized at launch). That read can land before a first open is ordered
+front, so it hides the content only when the window is minimized and otherwise reports nothing,
+which rules out a blank first frame without anyone having to watch for one. A window that is covered or on another Space still
+counts as shown; whether it leaks there is a post-merge check.

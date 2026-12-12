@@ -120,15 +120,16 @@ final class SnapshotStore: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var linksTask: Task<Void, Never>?
     private var pathsTask: Task<Void, Never>?
-    /// How many surfaces (the popover, the dashboard window) are currently
-    /// showing sessions. A count rather than a flag: closing the popover
-    /// while the dashboard is still open must not drop polling back to
-    /// the slow background interval.
-    private var visibleCount = 0
+    /// Which surfaces are currently showing sessions. Per surface rather
+    /// than one flag: closing the popover while the dashboard is still open
+    /// must not drop polling back to the slow background interval. A set,
+    /// not a count, so a repeated appear or disappear (a window's content
+    /// leaving the tree as well as the window closing) cannot skew it.
+    private var visibleSurfaces = VisibleSurfaces()
     /// `refresh()` calls in flight (the poll loop, the watcher and the
     /// views each start one).
     private var refreshesInFlight = 0
-    private var isVisible: Bool { visibleCount > 0 }
+    private var isVisible: Bool { visibleSurfaces.any }
     private let log = Logger(subsystem: "io.github.agentboard", category: "store")
 
     /// Fallback used only if `agentboard paths --json` can't be called (not
@@ -235,8 +236,8 @@ final class SnapshotStore: ObservableObject {
         watcher.stop()
     }
 
-    func setVisible(_ visible: Bool) {
-        visibleCount = max(0, visibleCount + (visible ? 1 : -1))
+    func setVisible(_ visible: Bool, _ surface: VisibleSurfaces.Surface) {
+        visibleSurfaces.set(surface, visible: visible)
         if visible { Task { await refresh() } }
     }
 
@@ -560,5 +561,19 @@ final class SnapshotStore: ObservableObject {
             log.error("action \(name, privacy: .public) key=\(key, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
             return false
         }
+    }
+}
+
+/// The surfaces showing sessions, for `SnapshotStore`'s poll interval.
+/// Setting a surface twice is the same as once.
+struct VisibleSurfaces: Equatable {
+    enum Surface: Hashable { case popover, dashboard }
+
+    private var shown: Set<Surface> = []
+
+    var any: Bool { !shown.isEmpty }
+
+    mutating func set(_ surface: Surface, visible: Bool) {
+        if visible { shown.insert(surface) } else { shown.remove(surface) }
     }
 }
