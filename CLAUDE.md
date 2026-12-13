@@ -100,6 +100,10 @@ pass text it receives to a shell.
 
 ## Conventions
 
+- The `agentboard` CLI is for agents (the app, hooks, scripts and Claude sessions), not for humans.
+  Any action a human needs to take must be doable from the app's UI; never make a human run a CLI
+  command to get something done.
+
 - Schema changes: add a numbered entry to `_MIGRATIONS` in `db.py` and bump `SCHEMA_VERSION`.
   Never edit an existing migration.
 - A new hook event name goes in `CLAUDE_EVENTS`/`CODEX_EVENTS` in `cli.py` (what `install-hooks`
