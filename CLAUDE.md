@@ -82,8 +82,10 @@ that skips argparse and fails soft on Python < 3.11 before importing the package
 shim's shebang to the validated interpreter, and bakes a non-default `AGENTBOARD_HOME` into it.
 `build-app.sh` bundles another copy at `AgentBoard.app/Contents/Resources/core`. An edit under
 `core/` reaches hooks and the app only after `scripts/install.sh` runs again. `cli._bin_path()`
-deliberately does not resolve symlinks: the hook command string registered in
-`settings.json`/`hooks.json` must stay byte-identical across reinstalls.
+deliberately does not resolve symlinks and prefers the stable `core/bin/agentboard` over the
+`core.d/<version>` it runs from: the hook command string must stay byte-identical across
+reinstalls. On a claude-skills layered `~/.claude` the Claude hooks live in
+`settings.d/60-agentboard.json` and `settings.json` is rebuilt (`settings_layers.py`).
 
 **App.** `SnapshotStore` (MainActor) owns polling (3s while a popover/window is visible, 15s
 otherwise), a directory watcher on the dir reported by `agentboard paths --json`, and background

@@ -665,7 +665,11 @@ fi
 # checkout, so the path registered in settings.json/hooks.json survives
 # the repo being edited, moved, or deleted. Re-running this migrates any
 # existing agentboard hook entry (e.g. one still pointing at an old repo
-# path) to $INSTALLED_BIN in place -- see install-hooks itself.
+# path) to $INSTALLED_BIN in place -- see install-hooks itself. On a
+# claude-skills layered setup (settings.base.json beside a real
+# settings.json) the Claude hooks go in settings.d/60-agentboard.json and
+# install-hooks rebuilds settings.json; a failed rebuild lands in
+# INSTALL_HOOKS_RC like any other hook error.
 
 INSTALL_HOOKS_RC=0
 

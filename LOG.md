@@ -1254,3 +1254,37 @@ window once just after attaching, for a window that comes up hidden with no noti
 front, so it hides the content only when the window is minimized and otherwise reports nothing,
 which rules out a blank first frame without anyone having to watch for one. A window that is covered or on another Space still
 counts as shown; whether it leaks there is a post-merge check.
+
+## 2026-12-16 05:43:28 UTC — Claude hooks go in a settings layer on a layered claude-skills setup
+
+claude-skills can generate `~/.claude/settings.json` from a machine-local `settings.base.json`,
+every `settings.d/*.json` layer in name order and its repo file (`bin/build-settings.py`). There,
+an edit to `settings.json` alone is drift: the builder stops on it, and its `--force` drops it.
+`install-hooks` only ever edited `settings.json`, so AgentBoard's hooks showed as drift, and a
+hand-made layer survived `uninstall-hooks`, restoring hooks that pointed at a deleted binary on
+the next build. Now a layered machine (a base beside a `settings.json` that is not a symlink, the
+same test claude-skills' installer uses) gets the Claude hooks in
+`settings.d/60-agentboard.json`, merged with the same code that merges `settings.json` (a
+hand-made layer is adopted in place), and `settings.json` is rebuilt. Codex and non-layered
+machines are unchanged.
+
+The builder is found without a companion change in claude-skills: an override variable, then
+the script path the builder records in `.settings.built.json` (only when that record is for this
+`settings.json`), then a fixed `~/.claude/build-settings.py`. `--check` runs before any build so
+a reinstall writes nothing. Drift is forced only when the live file and the last build differ in
+nothing but AgentBoard's own entries (an install from before the layer); any other drift is the
+owner's to settle, and install exits 1 with the builder's message, the layer already in place.
+AgentBoard entries folded into the base by an earlier `--adopt` are moved out, since the builder
+keys hooks by command and an older path would fire twice. With no builder found, install also
+edits `settings.json` directly so the hooks work without claude-skills, warning that the next
+build reports that edit as drift and that `--force` is safe. Uninstall removes the layer whether
+or not the setup is layered, so a later switch to layers cannot restore dead hooks. Dry runs
+build against a temp copy of `settings.d/` with the builder's own `--dry-run`.
+
+`install-hooks` run by hand without `--bin-path` also registered the versioned
+`core.d/<version>/bin/../bin/agentboard` path: the shim puts its resolved directory on
+`sys.path`, so `cli.__file__` sits under the version dir, which the next install prunes.
+`_bin_path()` now prefers the stable `core/bin/agentboard` when it is the same shim, then the
+`core` symlink beside a `core.d` store, and only then the `__file__` path with `bin/..`
+collapsed; it still never resolves the path it returns. The layered tests run against a stub
+builder; an opt-in test runs the same round trip against the real one to keep the stub honest.

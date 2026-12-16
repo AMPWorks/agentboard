@@ -2,6 +2,7 @@
 # Removes everything install.sh added: hooks, the app, and (opt-in) the data dir.
 # Leaves everything else alone: other hooks in settings.json/hooks.json stay, and a hooks
 # file is only written back from install-hooks' backup when that reproduces it exactly.
+# A claude-skills settings.d/60-agentboard.json layer is removed and settings.json rebuilt.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
