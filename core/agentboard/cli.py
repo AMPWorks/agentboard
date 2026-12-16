@@ -24,6 +24,7 @@ from . import links
 from . import notes as notes_mod
 from . import peers as peers_mod
 from . import reconcile
+from . import settings_layers
 from . import titles
 from . import usage as usage_mod
 
@@ -81,7 +82,34 @@ def _bin_path() -> Path:
     # register a different command string than a dry-run preview of that
     # same install showed, and a dry-run run afterwards would show a
     # spurious diff rewriting every hook command.
-    return Path(__file__).parent.parent / "bin" / "agentboard"
+    #
+    # The shim puts realpath(bin)/.. on sys.path, so in an installed copy
+    # __file__ is core.d/<version>/bin/../agentboard/cli.py: registering
+    # that path would pin hooks to one version, which the next install
+    # prunes. So prefer, in order: (a) the stable core/bin/agentboard
+    # when it is this very shim, its parent dir resolved and the `core`
+    # leaf kept, as install.sh's normalize_leaf_path() writes it; (b) the
+    # symlink <x> next to a <x>.d store that points at this version (a
+    # core dir the env no longer names); (c) the __file__ path with its
+    # trailing bin/.. collapsed.
+    here = Path(__file__).parent.parent
+    shim = here / "bin" / "agentboard"
+    shim_real = os.path.realpath(shim)
+    env_core = os.environ.get("AGENTBOARD_CORE_DIR", "")
+    core = Path(os.path.normpath(env_core)) if os.path.isabs(env_core) else (
+        Path.home() / ".local" / "share" / "agentboard" / "core")
+    stable = Path(os.path.realpath(core.parent)) / core.name / "bin" / "agentboard"
+    if stable.exists() and os.path.realpath(stable) == shim_real:
+        return stable
+    real_core = Path(os.path.realpath(here))
+    store = real_core.parent
+    if store.name.endswith(".d") and len(store.name) > 2:
+        link = store.with_name(store.name[:-2])
+        if link.is_symlink() and os.path.realpath(link) == str(real_core):
+            return link / "bin" / "agentboard"
+    if here.name == ".." and here.parent.name == "bin":
+        return here.parent / "agentboard"
+    return shim
 
 
 def _report(level, event, message, **fields):
@@ -2219,6 +2247,312 @@ def cmd_enable_codex_hooks(args):
     return 0
 
 
+# -- layered Claude settings (claude-skills build-settings.py) --------------------
+#
+# On a machine whose ~/.claude/settings.json is generated (settings.base.json
+# + settings.d/*.json + the claude-skills repo file; see settings_layers.py),
+# AgentBoard's Claude hooks live in the settings.d/60-agentboard.json layer
+# and settings.json is rebuilt from it: an edit to settings.json alone is
+# drift there, and the builder's --force drops it.
+
+def _dump_settings(data) -> str:
+    return json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+
+
+def _file_text(path: Path) -> str:
+    return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+
+def _without_agentboard_hooks(data: dict, command):
+    """(data with this tool's AgentBoard entries stripped, changed); a
+    `hooks` key the strip empties goes too."""
+    stripped, changed = _strip_agentboard_hook(data.get("hooks", {}), command)
+    new = dict(data)
+    if stripped:
+        new["hooks"] = stripped
+    elif changed:
+        new.pop("hooks", None)
+    return new, changed
+
+
+def _agentboard_hook_commands(data, command) -> dict:
+    """{event: [command, ...]} of every AgentBoard entry (any path)."""
+    found = {}
+    hooks = data.get("hooks") if isinstance(data, dict) else None
+    if not isinstance(hooks, dict):
+        return found
+    for event, groups in hooks.items():
+        for group in groups if isinstance(groups, list) else []:
+            entries = group.get("hooks") if isinstance(group, dict) else None
+            for entry in entries if isinstance(entries, list) else []:
+                if isinstance(entry, dict) and _is_agentboard_hook_entry(entry, command):
+                    found.setdefault(event, []).append(entry.get("command"))
+    return found
+
+
+def _generated_settings(settings_path: Path):
+    try:
+        return _load_json(settings_path)
+    except MalformedConfigError:
+        return None
+
+
+def _print_layered_preview(claude_dir: Path, builder, layer_text, base_text, command):
+    """The dry-run's settings.json part: the builder's would-be diff."""
+    settings_path = claude_dir / settings_layers.SETTINGS_NAME
+    outcome = settings_layers.preview(
+        claude_dir, builder, layer_text,
+        lambda entry: _is_agentboard_hook_entry(entry, command), base_text)
+    if outcome.status == "preview":
+        print(outcome.output if outcome.output else f"{settings_path}: no changes (rebuild)")
+    else:
+        print(f"{settings_path}: {builder} reports {outcome.status}; the rebuild would stop here:")
+        print(outcome.output, end="")
+    return outcome
+
+
+def _report_rebuild_failure(event, builder, outcome, layer: Path, settings_path: Path):
+    message = (
+        f"error: {builder} {outcome.status}: {settings_path} was not rebuilt "
+        f"({layer} is up to date). Settle it with build-settings.py --adopt or --force, "
+        f"then rerun:\n{outcome.output}"
+    ).rstrip("\n")
+    _report("error", event, message, file=settings_path, rebuild=outcome.status)
+
+
+def _install_claude_layered(claude_dir: Path, command: str, dry_run: bool) -> int:
+    """install-hooks --claude on a layered machine. 0 or 1; a malformed
+    layer or base raises MalformedConfigError before anything is written."""
+    settings_path = claude_dir / settings_layers.SETTINGS_NAME
+    layer = settings_layers.layer_path(claude_dir)
+    base = claude_dir / settings_layers.BASE_NAME
+    layer_old = _load_json(layer)
+    base_old = _load_json(base)
+    layer_text = _file_text(layer)
+    base_text = _file_text(base)
+    # The layer's own hooks merge like settings.json's: a hand-made layer's
+    # entries (any path) are rewritten in place, nothing is duplicated, and
+    # the layer's other keys stay.
+    new_hooks, layer_changed, _ = _merge_hooks(
+        layer_old.get("hooks", {}), CLAUDE_EVENTS, command, 5, CLAUDE_ASYNC_EVENTS)
+    new_layer_text = _dump_settings({**layer_old, "hooks": new_hooks}) if layer_changed else layer_text
+    # Entries an earlier `build-settings.py --adopt` folded into the base
+    # would fire twice beside the layer's (another path, another hook id).
+    base_new, base_changed = _without_agentboard_hooks(base_old, command)
+    new_base_text = _dump_settings(base_new) if base_changed else base_text
+    builder = settings_layers.find_builder(claude_dir)
+
+    if dry_run:
+        diff = _diff(layer_text, new_layer_text, str(layer))
+        print(diff if diff else f"{layer}: no changes (already installed)")
+        if base_changed:
+            print(_diff(base_text, new_base_text, str(base)), end="")
+        if builder is None:
+            print(f"{settings_path}: no settings builder found (build-settings.py); "
+                  "it would be edited directly:")
+            old_text, new_text, _, _ = install_claude_hooks(settings_path, command, True)
+            diff = _diff(old_text, new_text, str(settings_path))
+            print(diff if diff else f"{settings_path}: no changes (already installed)")
+            rebuild = "no_builder"
+        else:
+            rebuild = _print_layered_preview(
+                claude_dir, builder, new_layer_text, new_base_text if base_changed else None,
+                command).status
+        diag.info("cli", "install_hooks", tool="claude", mode="layered", file=layer,
+                  outcome="dry_run", would_change=layer_changed or base_changed, rebuild=rebuild)
+        return 0
+
+    if layer_changed:
+        created_dir = not layer.parent.is_dir()
+        created_file = not layer.exists()
+        if not created_file:
+            # Never recorded in original_backups: uninstall removes the
+            # layer, it does not restore it.
+            _backup_file(layer)
+        layer.parent.mkdir(parents=True, exist_ok=True)
+        layer.write_text(new_layer_text, encoding="utf-8")
+        if created_dir:
+            _record_created_dir(layer.parent)
+        if created_file:
+            _record_created_file(layer)
+    if base_changed:
+        _backup_file(base)
+        base.write_text(new_base_text, encoding="utf-8")
+        print(f"Moved AgentBoard hooks out of {base}: {layer} holds them now")
+
+    if builder is None:
+        # The installer must work without claude-skills: hooks go live now,
+        # straight into settings.json, as on a machine without layers.
+        _, _, changed, _ = install_claude_hooks(settings_path, command, False)
+        any_change = layer_changed or base_changed or changed
+        diag.info("cli", "install_hooks", tool="claude", mode="layered", file=layer,
+                  outcome="changed" if any_change else "unchanged",
+                  rebuild="no_builder")
+        print(f"Installed Claude hooks in {layer} and {settings_path}"
+              if any_change else f"Claude hooks already installed in {layer}")
+        if changed:
+            print(f"warning: no settings builder (build-settings.py) found, so {settings_path} "
+                  "was edited directly; the next claude-skills build reports that edit as drift, "
+                  f"and its --force is safe ({layer} carries the same hooks)")
+        return 0
+
+    outcome = settings_layers.rebuild(
+        claude_dir, builder, lambda entry: _is_agentboard_hook_entry(entry, command))
+    diag.info("cli", "install_hooks", tool="claude", mode="layered", file=layer,
+              outcome="changed" if layer_changed or base_changed else "unchanged",
+              rebuild=outcome.status)
+    if not outcome.ok:
+        _report_rebuild_failure("install_hooks", builder, outcome, layer, settings_path)
+        return 1
+    found = _agentboard_hook_commands(_generated_settings(settings_path), command)
+    wrong = [event for event in CLAUDE_EVENTS if found.get(event) != [command]]
+    if wrong:
+        _report(
+            "warn", "install_hooks",
+            f"warning: rebuilt {settings_path} does not hold exactly one AgentBoard hook "
+            f"({command}) for {', '.join(wrong)}; look for a copy in another "
+            "settings.d layer or the claude-skills repo settings.json",
+            file=settings_path,
+        )
+        return 1
+    rebuilt = outcome.status in ("rebuilt", "forced")
+    if layer_changed or base_changed:
+        print(f"Installed Claude hooks in {layer}; rebuilt {settings_path}")
+    elif rebuilt:
+        print(f"Claude hooks already installed in {layer}; rebuilt {settings_path}")
+    else:
+        print(f"Claude hooks already installed in {layer}")
+    return 0
+
+
+def _uninstall_claude_layer(claude_dir: Path, command: str, dry_run: bool):
+    """Strip AgentBoard's entries from the layer, layered mode or not (a
+    later switch to layered mode would otherwise restore dead hooks).
+    Nothing left: the file goes, whoever made it, even one that held no
+    AgentBoard entry (`{}`): the layer's name is AgentBoard's, so an empty
+    one is only a leftover of ours. Returns (the layer's
+    text afterwards or None when gone, changed)."""
+    layer = settings_layers.layer_path(claude_dir)
+    if not layer.is_file():
+        return None, False
+    old = _load_json(layer)
+    old_text = _file_text(layer)
+    new, changed = _without_agentboard_hooks(old, command)
+    if not new or new == {"hooks": {}}:
+        new_text = ""
+    else:
+        new_text = _dump_settings(new) if changed else old_text
+    if dry_run:
+        diff = _diff(old_text, new_text, str(layer))
+        if new_text == "":
+            print(f"would remove: {layer}")
+        print(diff if diff else f"{layer}: no changes (no agentboard hooks installed)")
+    elif new_text == "":
+        layer.unlink()
+        _forget_created_file(layer)
+        _maybe_remove_created_dir(layer.parent)
+        print(f"Removed {layer}")
+    elif changed:
+        _backup_file(layer)
+        layer.write_text(new_text, encoding="utf-8")
+        print(f"Removed Claude hooks from {layer}; kept its other content")
+    return (new_text or None), (changed or new_text == "")
+
+
+def _uninstall_claude_layered(claude_dir: Path, command: str, dry_run: bool,
+                              layer_text, layer_changed: bool) -> int:
+    """uninstall-hooks --claude on a layered machine, after the layer step."""
+    settings_path = claude_dir / settings_layers.SETTINGS_NAME
+    layer = settings_layers.layer_path(claude_dir)
+    base = claude_dir / settings_layers.BASE_NAME
+    base_old = _load_json(base)
+    base_text = _file_text(base)
+    base_new, base_changed = _without_agentboard_hooks(base_old, command)
+    new_base_text = _dump_settings(base_new) if base_changed else base_text
+    if dry_run and base_changed:
+        print(_diff(base_text, new_base_text, str(base)), end="")
+    elif base_changed:
+        _backup_file(base)
+        base.write_text(new_base_text, encoding="utf-8")
+        print(f"Removed Claude hooks from {base}")
+    builder = settings_layers.find_builder(claude_dir)
+
+    if builder is None:
+        # Nothing rebuilds settings.json: strip it directly, so no hook is
+        # left pointing at a binary uninstall.sh is about to delete.
+        old_text, new_text, changed = uninstall_claude_hooks(settings_path, command, dry_run)
+        diag.info("cli", "uninstall_hooks", tool="claude", mode="layered", file=layer,
+                  outcome="dry_run" if dry_run else ("changed" if changed else "unchanged"),
+                  rebuild="no_builder")
+        if dry_run:
+            diff = _diff(old_text, new_text, str(settings_path))
+            print(diff if diff else f"{settings_path}: no changes (no agentboard hooks installed)")
+        elif changed:
+            print(f"Removed Claude hooks from {settings_path}")
+            print(f"warning: no settings builder (build-settings.py) found, so {settings_path} "
+                  "was edited directly; the next claude-skills build reports that edit as drift, "
+                  "and its --force is safe (the layer is gone, the result is the same)")
+        elif not (layer_changed or base_changed):
+            print("No Claude hooks to remove")
+        return 0
+
+    if dry_run:
+        status = _print_layered_preview(
+            claude_dir, builder, layer_text, new_base_text if base_changed else None,
+            command).status
+        diag.info("cli", "uninstall_hooks", tool="claude", mode="layered", file=layer,
+                  outcome="dry_run", rebuild=status)
+        return 0
+
+    outcome = settings_layers.rebuild(
+        claude_dir, builder, lambda entry: _is_agentboard_hook_entry(entry, command))
+    diag.info("cli", "uninstall_hooks", tool="claude", mode="layered", file=layer,
+              outcome="changed" if layer_changed or base_changed else "unchanged",
+              rebuild=outcome.status)
+    if not outcome.ok:
+        _report_rebuild_failure("uninstall_hooks", builder, outcome, layer, settings_path)
+        # uninstall.sh deletes the binary next: strip the live file now, so
+        # no hook is left pointing at it. Only AgentBoard entries go, so
+        # this adds nothing a later --force would lose.
+        _, _, changed = uninstall_claude_hooks(settings_path, command, False)
+        if changed:
+            print(f"Removed Claude hooks from {settings_path} directly; the builder will "
+                  "report that edit as drift until it is settled")
+        return 1
+    left = _agentboard_hook_commands(_generated_settings(settings_path), command)
+    if left:
+        _report(
+            "warn", "uninstall_hooks",
+            f"warning: rebuilt {settings_path} still holds AgentBoard hooks for "
+            f"{', '.join(left)}; look for them in another settings.d layer or the "
+            "claude-skills repo settings.json",
+            file=settings_path,
+        )
+        return 1
+    if outcome.status in ("rebuilt", "forced"):
+        print(f"Removed Claude hooks; rebuilt {settings_path}")
+    elif not (layer_changed or base_changed):
+        print("No Claude hooks to remove")
+    return 0
+
+
+def _install_claude_settings(settings_path: Path, command: str, dry_run: bool) -> None:
+    """install-hooks --claude straight into settings.json (no layers)."""
+    old_text, new_text, changed, _ = install_claude_hooks(settings_path, command, dry_run)
+    diag.info(
+        "cli", "install_hooks", tool="claude", file=settings_path,
+        outcome="dry_run" if dry_run else ("changed" if changed else "unchanged"),
+        would_change=changed if dry_run else None,
+    )
+    if dry_run:
+        diff = _diff(old_text, new_text, str(settings_path))
+        print(diff if diff else f"{settings_path}: no changes (already installed)")
+    elif changed:
+        print(f"Installed Claude hooks in {settings_path}")
+    else:
+        print(f"Claude hooks already installed in {settings_path}")
+
+
 def cmd_install_hooks(args):
     do_claude = args.claude or (not args.claude and not args.codex)
     do_codex = args.codex or (not args.claude and not args.codex)
@@ -2230,29 +2564,20 @@ def cmd_install_hooks(args):
     # the checkout, not the installed location).
     bin_path = shlex.quote(args.bin_path) if getattr(args, "bin_path", None) else shlex.quote(str(_bin_path()))
     failed_paths = []
+    layered_failed = False
 
     if do_claude:
-        settings_path = Path.home() / ".claude" / "settings.json"
+        claude_dir = Path.home() / ".claude"
+        settings_path = claude_dir / "settings.json"
         command = f"{bin_path} hook --tool claude"
         try:
-            old_text, new_text, changed, _ = install_claude_hooks(
-                settings_path, command, args.dry_run)
+            if settings_layers.is_layered(claude_dir):
+                layered_failed = _install_claude_layered(claude_dir, command, args.dry_run) != 0
+            else:
+                _install_claude_settings(settings_path, command, args.dry_run)
         except MalformedConfigError as exc:
             _report("error", "install_hooks", f"error: {exc}", file=exc.path)
-            failed_paths.append(str(settings_path))
-        else:
-            diag.info(
-                "cli", "install_hooks", tool="claude", file=settings_path,
-                outcome="dry_run" if args.dry_run else ("changed" if changed else "unchanged"),
-                would_change=changed if args.dry_run else None,
-            )
-            if args.dry_run:
-                diff = _diff(old_text, new_text, str(settings_path))
-                print(diff if diff else f"{settings_path}: no changes (already installed)")
-            elif changed:
-                print(f"Installed Claude hooks in {settings_path}")
-            else:
-                print(f"Claude hooks already installed in {settings_path}")
+            failed_paths.append(str(exc.path))
 
     if do_codex:
         hooks_path = Path.home() / ".codex" / "hooks.json"
@@ -2288,7 +2613,7 @@ def cmd_install_hooks(args):
             + ", ".join(failed_paths),
         )
         return 1
-    return 0
+    return 1 if layered_failed else 0
 
 
 def _uninstall_codex_config_feature(dry_run: bool) -> None:
@@ -2343,6 +2668,22 @@ def _uninstall_codex_config_feature(dry_run: bool) -> None:
             _forget_codex_config_action()
 
 
+def _uninstall_claude_settings(settings_path: Path, command: str, dry_run: bool) -> None:
+    """uninstall-hooks --claude straight from settings.json (no layers)."""
+    old_text, new_text, changed = uninstall_claude_hooks(settings_path, command, dry_run)
+    diag.info(
+        "cli", "uninstall_hooks", tool="claude", file=settings_path,
+        outcome="dry_run" if dry_run else ("changed" if changed else "unchanged"),
+        would_change=changed if dry_run else None,
+        removed_file=(not dry_run and changed and not settings_path.exists()) or None,
+    )
+    if dry_run:
+        diff = _diff(old_text, new_text, str(settings_path))
+        print(diff if diff else f"{settings_path}: no changes (no agentboard hooks installed)")
+    else:
+        print(f"Removed Claude hooks from {settings_path}" if changed else "No Claude hooks to remove")
+
+
 def cmd_uninstall_hooks(args):
     do_claude = args.claude or (not args.claude and not args.codex)
     do_codex = args.codex or (not args.claude and not args.codex)
@@ -2350,26 +2691,22 @@ def cmd_uninstall_hooks(args):
     dry_run = args.dry_run
     failed_paths = []
 
+    layered_failed = False
+
     if do_claude:
-        settings_path = Path.home() / ".claude" / "settings.json"
+        claude_dir = Path.home() / ".claude"
+        settings_path = claude_dir / "settings.json"
         command = f"{bin_path} hook --tool claude"
         try:
-            old_text, new_text, changed = uninstall_claude_hooks(settings_path, command, dry_run)
+            layer_text, layer_changed = _uninstall_claude_layer(claude_dir, command, dry_run)
+            if settings_layers.is_layered(claude_dir):
+                layered_failed = _uninstall_claude_layered(
+                    claude_dir, command, dry_run, layer_text, layer_changed) != 0
+            else:
+                _uninstall_claude_settings(settings_path, command, dry_run)
         except MalformedConfigError as exc:
             _report("error", "uninstall_hooks", f"error: {exc}", file=exc.path)
-            failed_paths.append(str(settings_path))
-        else:
-            diag.info(
-                "cli", "uninstall_hooks", tool="claude", file=settings_path,
-                outcome="dry_run" if dry_run else ("changed" if changed else "unchanged"),
-                would_change=changed if dry_run else None,
-                removed_file=(not dry_run and changed and not settings_path.exists()) or None,
-            )
-            if dry_run:
-                diff = _diff(old_text, new_text, str(settings_path))
-                print(diff if diff else f"{settings_path}: no changes (no agentboard hooks installed)")
-            else:
-                print(f"Removed Claude hooks from {settings_path}" if changed else "No Claude hooks to remove")
+            failed_paths.append(str(exc.path))
 
     if do_codex:
         hooks_path = Path.home() / ".codex" / "hooks.json"
@@ -2406,7 +2743,7 @@ def cmd_uninstall_hooks(args):
             + ", ".join(failed_paths),
         )
         return 1
-    return 0
+    return 1 if layered_failed else 0
 
 
 # -- hook -----------------------------------------------------------------------

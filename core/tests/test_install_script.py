@@ -3478,5 +3478,75 @@ class BuildAppQuietTests(unittest.TestCase):
         self.assertTrue((prefix / "AgentBoard.app" / "Contents" / "Info.plist").is_file())
 
 
+FAKE_BUILDER = Path(__file__).resolve().parent / "fixtures" / "fake-build-settings.py"
+
+
+def _tree(root):
+    """Every path under root, with its bytes."""
+    return {str(p): (p.read_bytes() if p.is_file() else None) for p in sorted(Path(root).rglob("*"))}
+
+
+@unittest.skipUnless(sys.platform == "darwin", "install.sh/uninstall.sh are macOS-only")
+class LayeredSettingsEndToEndTests(unittest.TestCase):
+    """install.sh / uninstall.sh on a claude-skills layered HOME (a
+    settings.base.json, settings.json built from it by the stub builder,
+    whose record names it): the Claude hooks go in
+    settings.d/60-agentboard.json with the stable command."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="agentboard-layered-e2e-")).resolve()
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(self.tmp)]))
+        self.fake_home = self.tmp / "home"
+        self.claude_dir = self.fake_home / ".claude"
+        self.claude_dir.mkdir(parents=True)
+        (self.claude_dir / "settings.base.json").write_text('{"model": "opus"}\n')
+        self.env = _python3_stub_env(self.tmp)
+        self.env["HOME"] = str(self.fake_home)
+        for var in ("AGENTBOARD_HOME", "AGENTBOARD_CORE_DIR", "AGENTBOARD_SETTINGS_BUILDER"):
+            self.env.pop(var, None)
+        self._builder()
+        self.layer = self.claude_dir / "settings.d" / "60-agentboard.json"
+        installed_bin = self.fake_home / ".local" / "share" / "agentboard" / "core" / "bin" / "agentboard"
+        self.command = f"{installed_bin} hook --tool claude"
+
+    def _builder(self, *flags):
+        return subprocess.run([sys.executable, str(FAKE_BUILDER), *flags],
+                              capture_output=True, text=True, env=self.env, timeout=60)
+
+    def _run(self, script, *flags):
+        result = subprocess.run([str(script), "--no-app", *flags],
+                                capture_output=True, text=True, env=self.env, timeout=180)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return result
+
+    @staticmethod
+    def _claude_commands(path):
+        data = json.loads(path.read_text())
+        return {h["command"] for groups in data.get("hooks", {}).values()
+                for g in groups for h in g["hooks"] if "--tool claude" in h["command"]}
+
+    def test_install_writes_the_layer_and_rebuilds(self):
+        self._run(INSTALL_SH)
+        self.assertEqual(self._claude_commands(self.layer), {self.command})
+        self.assertEqual(self._claude_commands(self.claude_dir / "settings.json"), {self.command})
+        self.assertEqual(self._builder("--check").returncode, 0, "no drift, nothing pending")
+
+    def test_dry_run_shows_the_command_and_changes_nothing(self):
+        before = _tree(self.claude_dir)
+        result = self._run(INSTALL_SH, "--dry-run")
+        self.assertIn(str(self.layer), result.stdout)
+        self.assertIn(self.command, result.stdout)
+        self.assertNotIn("core.d", result.stdout)
+        self.assertEqual(_tree(self.claude_dir), before)
+        self.assertFalse((self.fake_home / ".local").exists())
+
+    def test_uninstall_leaves_neither_layer_nor_hooks(self):
+        self._run(INSTALL_SH)
+        self._run(UNINSTALL_SH)
+        self.assertFalse(self.layer.exists())
+        self.assertEqual(self._claude_commands(self.claude_dir / "settings.json"), set())
+        self.assertEqual(self._builder("--check").returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

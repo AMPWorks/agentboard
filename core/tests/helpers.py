@@ -39,6 +39,9 @@ class AgentBoardTestCase(unittest.TestCase):
         # falling through to real-world values.
         scrubbed_keys = [
             "AGENTBOARD_HOME", "HOME",
+            # _bin_path() and the layered-settings builder lookup read
+            # these; a developer's own values must not leak into a test.
+            "AGENTBOARD_CORE_DIR", "AGENTBOARD_SETTINGS_BUILDER",
             "CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID",
             # A suite run from inside tmux must not record its own pane.
             "TMUX", "TMUX_PANE",

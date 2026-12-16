@@ -102,7 +102,7 @@ Run `scripts/install.sh` from a checkout, as in [Quick start](#quick-start). It:
 |---|---|
 | The app | `~/Applications/AgentBoard.app` (`--prefix DIR` to change) |
 | The CLI the hooks run | `~/.local/share/agentboard/core` (`AGENTBOARD_CORE_DIR` to change) |
-| Hook entries | `~/.claude/settings.json` and `~/.codex/hooks.json` |
+| Hook entries | `~/.claude/settings.json` (on a claude-skills layered setup, `~/.claude/settings.d/60-agentboard.json`, then `settings.json` is rebuilt) and `~/.codex/hooks.json` |
 | Data, config and logs | `~/Library/Application Support/AgentBoard` (`AGENTBOARD_HOME` to change) |
 
 `install.sh` is idempotent. Re-run it to upgrade after pulling, and after installing Claude Code

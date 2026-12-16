@@ -5304,6 +5304,462 @@ class DenialStateNeutralityTests(_DenialHookMixin, AgentBoardTestCase):
                 self._clear_one_then_all(first, row, state, triage)
 
 
+# -- layered Claude settings (claude-skills build-settings.py) ------------------
+
+FAKE_BUILDER = FIXTURES / "fake-build-settings.py"
+LAYER_BIN = "/opt/agentboard/core/bin/agentboard"
+LAYER_COMMAND = f"{LAYER_BIN} hook --tool claude"
+OLD_COMMAND = "/old/place/core/bin/agentboard hook --tool claude"
+
+
+def _ab_commands(data):
+    """{event: [command, ...]} of the AgentBoard Claude entries in data."""
+    return cli._agentboard_hook_commands(data, LAYER_COMMAND)
+
+
+def _tree(*roots):
+    """Every file (and dir) under roots, with its bytes: a dry run must
+    leave this unchanged. The diagnostics log (agentboard.log, which
+    records the dry run itself) is not a file install writes."""
+    out = {}
+    for root in roots:
+        for path in sorted(Path(root).rglob("*")):
+            if path.name.startswith("agentboard.log"):
+                continue
+            out[str(path)] = path.read_bytes() if path.is_file() else None
+    return out
+
+
+class _LayeredHome:
+    """A fake HOME set up as a layered claude-skills machine: a base, a
+    settings.json built from it by the stub builder, and its record."""
+
+    builder = FAKE_BUILDER
+
+    def setUp(self):
+        super().setUp()
+        self.claude_dir = self.fake_home / ".claude"
+        self.settings_path = self.claude_dir / "settings.json"
+        self.base_path = self.claude_dir / "settings.base.json"
+        self.record_path = self.claude_dir / ".settings.built.json"
+        self.layers_dir = self.claude_dir / "settings.d"
+        self.layer = self.layers_dir / "60-agentboard.json"
+        self.hooks_path = self.fake_home / ".codex" / "hooks.json"
+        self.base_path.write_text(json.dumps({
+            "model": "opus",
+            "hooks": {"Notification": [{"hooks": [
+                {"type": "command", "command": "~/.claude/notify.py"}]}]},
+        }, indent=2) + "\n")
+        self.build()
+
+    def build(self, *flags):
+        result = subprocess.run(
+            [sys.executable, str(self.builder), *flags],
+            capture_output=True, text=True, env=dict(os.environ), timeout=60,
+        )
+        self.assertIn(result.returncode, (0, 1), result.stderr + result.stdout)
+        return result
+
+    def _run(self, argv):
+        out, err = io.StringIO(), io.StringIO()
+        args = cli.build_parser().parse_args(argv)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            func = cli.cmd_install_hooks if argv[0] == "install-hooks" else cli.cmd_uninstall_hooks
+            rc = func(args)
+        return rc, out.getvalue(), err.getvalue()
+
+    def install(self, *extra, tool="--claude"):
+        argv = ["install-hooks"] + ([tool] if tool else []) + ["--bin-path", LAYER_BIN, *extra]
+        return self._run(argv)
+
+    def uninstall(self, *extra):
+        return self._run(["uninstall-hooks", "--claude", *extra])
+
+    def settings(self):
+        return json.loads(self.settings_path.read_text())
+
+    def layer_data(self):
+        return json.loads(self.layer.read_text())
+
+    def assert_one_each(self, data, command=LAYER_COMMAND):
+        found = _ab_commands(data)
+        for event in cli.CLAUDE_EVENTS:
+            self.assertEqual(found.get(event), [command], event)
+
+    def write_json(self, path, data, newline=True):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2) + ("\n" if newline else ""))
+
+
+class LayeredSettingsTests(_LayeredHome, AgentBoardTestCase):
+    def test_install_from_nothing_writes_the_layer_and_rebuilds(self):
+        base_before = self.base_path.read_bytes()
+        rc, out, err = self.install(tool=None)
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"Installed Claude hooks in {self.layer}; rebuilt {self.settings_path}", out)
+        layer = self.layer_data()
+        self.assert_one_each(layer)
+        async_events = {
+            event for event, groups in layer["hooks"].items()
+            if any(h.get("async") for g in groups for h in g["hooks"])
+        }
+        self.assertEqual(async_events, set(cli.CLAUDE_ASYNC_EVENTS))
+        self.assert_one_each(self.settings())
+        self.assertEqual(self.settings()["model"], "opus")
+        self.assertEqual(self.base_path.read_bytes(), base_before)
+        # Codex is untouched by layers: hooks.json as before.
+        codex = json.loads(self.hooks_path.read_text())
+        self.assertTrue(any("agentboard hook --tool codex" in h["command"]
+                            for g in codex["hooks"]["Stop"] for h in g["hooks"]))
+        manifest = cli._load_manifest()
+        self.assertIn(str(self.layer), manifest["created_files"])
+        self.assertIn(str(self.layers_dir), manifest["created_dirs"])
+        self.assertNotIn(str(self.layer), manifest["original_backups"])
+
+    def test_reinstall_is_byte_identical(self):
+        self.install()
+        before = _tree(self.claude_dir)
+        rc, out, err = self.install()
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"Claude hooks already installed in {self.layer}", out)
+        self.assertEqual(_tree(self.claude_dir), before)
+
+    def test_hand_made_layer_is_adopted_without_duplicates(self):
+        # The README one-liner's shape: no trailing newline, an old path,
+        # no async flags.
+        self.write_json(self.layer, {"hooks": {
+            event: [{"hooks": [{"type": "command", "command": OLD_COMMAND, "timeout": 5}]}]
+            for event in cli.CLAUDE_EVENTS
+        }}, newline=False)
+        self.build()
+        rc, out, err = self.install()
+        self.assertEqual(rc, 0, err)
+        self.assert_one_each(self.layer_data())
+        self.assert_one_each(self.settings())
+        self.assertNotIn(OLD_COMMAND, self.settings_path.read_text())
+        self.assertEqual(len(list(self.layers_dir.glob("60-agentboard.json.agentboard-bak-*"))), 1)
+        self.assertNotIn(str(self.layer), cli._load_manifest()["created_files"])
+
+    def test_hooks_written_straight_into_settings_are_forced_out(self):
+        cli.install_claude_hooks(self.settings_path, OLD_COMMAND, False)
+        rc, out, err = self.install()
+        self.assertEqual(rc, 0, err)
+        self.assert_one_each(self.settings())
+        self.assertNotIn(OLD_COMMAND, self.settings_path.read_text())
+        self.assertTrue(list(self.claude_dir.glob("settings.json.backup.*")))
+
+    def test_foreign_drift_stops_with_the_builders_message(self):
+        self.settings_path.write_text('{"model": "sonnet"}\n')
+        rc, out, err = self.install()
+        self.assertEqual(rc, 1)
+        self.assertEqual(self.settings_path.read_text(), '{"model": "sonnet"}\n')
+        self.assert_one_each(self.layer_data())
+        self.assertIn("DRIFT", err)
+        self.assertIn("drift", err)
+
+    def test_entries_adopted_into_the_base_are_stripped(self):
+        base = json.loads(self.base_path.read_text())
+        base["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": OLD_COMMAND}]}]
+        base["hooks"]["Notification"][0]["hooks"].append({"type": "command", "command": OLD_COMMAND})
+        self.write_json(self.base_path, base)
+        self.build()
+        rc, out, err = self.install()
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"Moved AgentBoard hooks out of {self.base_path}", out)
+        base_after = json.loads(self.base_path.read_text())
+        self.assertEqual(_ab_commands(base_after), {})
+        self.assertEqual(base_after["hooks"]["Notification"][0]["hooks"],
+                         [{"type": "command", "command": "~/.claude/notify.py"}])
+        self.assertEqual(len(list(self.claude_dir.glob("settings.base.json.agentboard-bak-*"))), 1)
+        self.assert_one_each(self.settings())
+
+    def test_no_builder_edits_settings_directly(self):
+        self.record_path.unlink()
+        rc, out, err = self.install()
+        self.assertEqual(rc, 0, err)
+        self.assert_one_each(self.layer_data())
+        self.assert_one_each(self.settings())
+        self.assertEqual(len(list(self.claude_dir.glob("settings.json.agentboard-bak-*"))), 1)
+        self.assertIn("no settings builder", out)
+        self.assertIn("drift", out)
+        before = _tree(self.claude_dir)
+        rc, out, err = self.install()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(_tree(self.claude_dir), before)
+        self.assertNotIn("warning", out)
+
+    def test_inherited_env_builder_naming_a_missing_file_uses_the_record(self):
+        with mock.patch.dict(os.environ, {"AGENTBOARD_SETTINGS_BUILDER": str(self.tmp_path / "gone.py")}):
+            rc, out, err = self.install()
+        self.assertEqual(rc, 0, err)
+        self.assertIn("rebuilt", out)
+        self.assert_one_each(self.settings())
+
+    def test_copy_in_another_layer_fails_the_install_check(self):
+        self.write_json(self.layers_dir / "70-other.json", {"hooks": {
+            "Stop": [{"hooks": [{"type": "command", "command": OLD_COMMAND}]}]}})
+        self.build()
+        rc, out, err = self.install()
+        self.assertEqual(rc, 1)
+        self.assertIn("Stop", err)
+        self.assertIn("exactly one AgentBoard hook", err)
+
+    def test_malformed_layer_skips_claude_but_still_does_codex(self):
+        self.layers_dir.mkdir()
+        self.layer.write_text("{not json")
+        settings_before = self.settings_path.read_bytes()
+        rc, out, err = self.install(tool=None)
+        self.assertEqual(rc, 1)
+        self.assertIn(str(self.layer), err)
+        self.assertEqual(self.settings_path.read_bytes(), settings_before)
+        self.assertTrue(self.hooks_path.is_file())
+
+    def test_install_dry_run_writes_nothing(self):
+        before = _tree(self.fake_home, self.agentboard_home)
+        rc, out, err = self.install("--dry-run")
+        self.assertEqual(rc, 0, err)
+        self.assertIn(str(self.layer), out)
+        self.assertIn(f"{self.settings_path} (new)", out)
+        self.assertIn(LAYER_COMMAND, out)
+        self.assertEqual(_tree(self.fake_home, self.agentboard_home), before)
+
+    def test_install_dry_run_after_install_shows_no_changes(self):
+        self.install()
+        rc, out, err = self.install("--dry-run")
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"{self.layer}: no changes (already installed)", out)
+        self.assertIn(f"{self.settings_path}: no changes", out)
+
+    def test_install_dry_run_of_own_drift_shows_the_forced_build(self):
+        cli.install_claude_hooks(self.settings_path, OLD_COMMAND, False)
+        before = _tree(self.fake_home, self.agentboard_home)
+        rc, out, err = self.install("--dry-run")
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"-            \"command\": \"{OLD_COMMAND}\"", out)
+        self.assertNotIn("reports drift", out)
+        self.assertEqual(_tree(self.fake_home, self.agentboard_home), before)
+
+    def test_install_dry_run_without_builder_previews_the_direct_edit(self):
+        self.record_path.unlink()
+        before = _tree(self.fake_home, self.agentboard_home)
+        rc, out, err = self.install("--dry-run")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("no settings builder found", out)
+        self.assertIn(f"{self.settings_path} (after)", out)
+        self.assertEqual(_tree(self.fake_home, self.agentboard_home), before)
+
+    def test_uninstall_dry_run_writes_nothing(self):
+        self.install()
+        before = _tree(self.fake_home, self.agentboard_home)
+        rc, out, err = self.uninstall("--dry-run")
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"would remove: {self.layer}", out)
+        self.assertIn(f"{self.settings_path} (new)", out)
+        self.assertEqual(_tree(self.fake_home, self.agentboard_home), before)
+
+    def test_uninstall_removes_the_layer_and_rebuilds(self):
+        self.install()
+        rc, out, err = self.uninstall()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(self.layer.exists())
+        self.assertFalse(self.layers_dir.exists(), "settings.d/ install created goes once empty")
+        self.assertEqual(_ab_commands(self.settings()), {})
+        self.assertEqual(self.settings()["model"], "opus")
+        self.assertEqual(self.build("--check").returncode, 0)
+
+    def test_uninstall_keeps_settings_d_with_another_layer(self):
+        self.install()
+        self.write_json(self.layers_dir / "70-other.json", {"env": {"X": "1"}})
+        self.build()
+        rc, out, err = self.uninstall()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(self.layer.exists())
+        self.assertTrue((self.layers_dir / "70-other.json").is_file())
+        self.assertEqual(self.settings()["env"], {"X": "1"})
+
+    def test_uninstall_keeps_someone_elses_hook_in_the_layer(self):
+        self.install()
+        layer = self.layer_data()
+        layer["hooks"]["Stop"][0]["hooks"].append({"type": "command", "command": "mine.sh"})
+        self.write_json(self.layer, layer)
+        self.build()
+        rc, out, err = self.uninstall()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.layer_data(), {"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": "mine.sh"}]}]}})
+        self.assertIn("kept its other content", out)
+        self.assertEqual(_ab_commands(self.settings()), {})
+
+    def test_uninstall_warns_on_an_entry_in_another_layer(self):
+        self.install()
+        self.write_json(self.layers_dir / "70-other.json", {"hooks": {
+            "Stop": [{"hooks": [{"type": "command", "command": OLD_COMMAND}]}]}})
+        self.build()
+        rc, out, err = self.uninstall()
+        self.assertEqual(rc, 1)
+        self.assertIn("still holds AgentBoard hooks for Stop", err)
+
+    def test_no_builder_base_only_move_reports_installed(self):
+        self.install()
+        self.record_path.unlink()
+        base = json.loads(self.base_path.read_text())
+        base["hooks"]["Stop"] = [{"hooks": [{"type": "command", "command": OLD_COMMAND}]}]
+        self.write_json(self.base_path, base)
+        rc, out, err = self.install()
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"Moved AgentBoard hooks out of {self.base_path}", out)
+        self.assertNotIn("already installed", out)
+        self.assertEqual(_ab_commands(json.loads(self.base_path.read_text())), {})
+
+    def test_uninstall_forces_out_hooks_written_straight_into_settings(self):
+        # An earlier no-builder install edited settings.json directly; a
+        # builder exists now: own drift, rebuilt with --force.
+        self.install()
+        cli.install_claude_hooks(self.settings_path, OLD_COMMAND, False)
+        rc, out, err = self.uninstall()
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"Removed Claude hooks; rebuilt {self.settings_path}", out)
+        self.assertFalse(self.layer.exists())
+        self.assertEqual(_ab_commands(self.settings()), {})
+        self.assertEqual(self.settings()["model"], "opus")
+        self.assertEqual(self.build("--check").returncode, 0)
+
+    def test_uninstall_on_foreign_drift_still_strips_the_live_hooks(self):
+        self.install()
+        data = self.settings()
+        data["model"] = "sonnet"
+        self.write_json(self.settings_path, data)
+        rc, out, err = self.uninstall()
+        self.assertEqual(rc, 1)
+        self.assertIn("drift", err)
+        self.assertFalse(self.layer.exists())
+        after = self.settings()
+        self.assertEqual(_ab_commands(after), {}, "no hook left pointing at a deleted binary")
+        self.assertEqual(after["model"], "sonnet", "the foreign edit is kept")
+        self.assertIn(f"Removed Claude hooks from {self.settings_path} directly", out)
+
+    def test_uninstall_without_builder_strips_settings_directly(self):
+        self.install()
+        self.record_path.unlink()
+        rc, out, err = self.uninstall()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(self.layer.exists())
+        self.assertEqual(_ab_commands(self.settings()), {})
+        self.assertIn("drift", out)
+
+    def test_uninstall_on_a_home_without_layers_removes_a_stray_layer(self):
+        self.base_path.unlink()
+        self.record_path.unlink()
+        self.settings_path.write_text('{"model": "opus"}\n')
+        self.write_json(self.layer, {"hooks": {
+            "Stop": [{"hooks": [{"type": "command", "command": LAYER_COMMAND}]}]}})
+        cli.install_claude_hooks(self.settings_path, LAYER_COMMAND, False)
+        rc, out, err = self.uninstall()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(self.layer.exists())
+        self.assertTrue(self.layers_dir.is_dir(), "not created by install: left alone")
+        self.assertEqual(json.loads(self.settings_path.read_text()), {"model": "opus"})
+
+    def test_symlinked_settings_beside_a_base_is_not_layered(self):
+        target = self.tmp_path / "shared-settings.json"
+        target.write_text('{"model": "opus"}\n')
+        self.settings_path.unlink()
+        self.settings_path.symlink_to(target)
+        rc, out, err = self.install()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(self.layer.exists())
+        self.assert_one_each(json.loads(target.read_text()))
+
+
+@unittest.skipUnless(os.environ.get("AGENTBOARD_REAL_SETTINGS_BUILDER"),
+                     "set AGENTBOARD_REAL_SETTINGS_BUILDER to claude-skills' bin/build-settings.py")
+class LayeredRealBuilderTests(_LayeredHome, AgentBoardTestCase):
+    """The install / reinstall / own-drift / uninstall round trip against
+    the real builder (in a temp HOME): guards the stub's fidelity."""
+
+    builder = Path(os.environ.get("AGENTBOARD_REAL_SETTINGS_BUILDER", "/nonexistent")).expanduser()
+
+    def setUp(self):
+        self.builder = Path(self.builder)
+        super().setUp()
+        # --init-base-from-live is not needed: the base was written by hand.
+
+    def test_round_trip(self):
+        self.assertEqual(cli.settings_layers.find_builder(self.claude_dir), self.builder.resolve())
+        rc, out, err = self.install()
+        self.assertEqual(rc, 0, err)
+        self.assert_one_each(self.settings())
+        before = _tree(self.claude_dir)
+        rc, out, err = self.install()
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(_tree(self.claude_dir), before)
+
+        # Own drift: an old direct install into settings.json.
+        cli.install_claude_hooks(self.settings_path, OLD_COMMAND, False)
+        rc, out, err = self.install()
+        self.assertEqual(rc, 0, err)
+        self.assert_one_each(self.settings())
+        self.assertNotIn(OLD_COMMAND, self.settings_path.read_text())
+
+        rc, out, err = self.uninstall()
+        self.assertEqual(rc, 0, err)
+        self.assertFalse(self.layer.exists())
+        self.assertEqual(_ab_commands(self.settings()), {})
+        self.assertEqual(self.build("--check").returncode, 0)
+
+
+class StableBinPathTests(AgentBoardTestCase):
+    def _version_store(self, core: Path):
+        version = core.with_name(core.name + ".d") / "20261212T000000Z-abc"
+        (version / "bin").mkdir(parents=True)
+        (version / "agentboard").mkdir()
+        (version / "bin" / "agentboard").write_text("#!/bin/sh\n")
+        (version / "agentboard" / "cli.py").write_text("")
+        core.symlink_to(version)
+        # What the shim puts on sys.path: realpath(bin)/.. .
+        return str(version / "bin" / ".." / "agentboard" / "cli.py")
+
+    def test_installed_copy_registers_the_stable_core_path(self):
+        core = self.fake_home / ".local" / "share" / "agentboard" / "core"
+        core.parent.mkdir(parents=True)
+        fake_file = self._version_store(core)
+        # install.sh's normalize_leaf_path(): the parent resolved, the
+        # `core` symlink itself kept.
+        stable = Path(os.path.realpath(core.parent)) / "core" / "bin" / "agentboard"
+        with mock.patch.object(cli, "__file__", fake_file):
+            self.assertEqual(cli._bin_path(), stable)
+            with contextlib.redirect_stdout(io.StringIO()):
+                cli.cmd_install_hooks(cli.build_parser().parse_args(["install-hooks", "--claude"]))
+        data = json.loads((self.fake_home / ".claude" / "settings.json").read_text())
+        commands = {h["command"] for groups in data["hooks"].values() for g in groups for h in g["hooks"]}
+        self.assertEqual(commands, {f"{stable} hook --tool claude"})
+
+    def test_core_dir_named_by_the_env(self):
+        core = self.tmp_path / "custom place" / "core"
+        core.parent.mkdir(parents=True)
+        fake_file = self._version_store(core)
+        with mock.patch.object(cli, "__file__", fake_file), \
+                mock.patch.dict(os.environ, {"AGENTBOARD_CORE_DIR": str(core) + "/"}):
+            self.assertEqual(cli._bin_path(),
+                             Path(os.path.realpath(core.parent)) / "core" / "bin" / "agentboard")
+
+    def test_custom_core_dir_the_env_no_longer_names(self):
+        core = self.tmp_path.resolve() / "custom" / "core"
+        core.parent.mkdir(parents=True)
+        fake_file = self._version_store(core)
+        with mock.patch.object(cli, "__file__", fake_file):
+            self.assertEqual(cli._bin_path(), core / "bin" / "agentboard")
+
+    def test_checkout_paths_collapse_only_bin_dotdot(self):
+        with mock.patch.object(cli, "__file__", "/x/repo/core/bin/../agentboard/cli.py"):
+            self.assertEqual(cli._bin_path(), Path("/x/repo/core/bin/agentboard"))
+        with mock.patch.object(cli, "__file__", "/x/repo/core/agentboard/cli.py"):
+            self.assertEqual(cli._bin_path(), Path("/x/repo/core/bin/agentboard"))
+        with mock.patch.object(cli, "__file__", "/x/repo/core/lib/../agentboard/cli.py"):
+            self.assertEqual(cli._bin_path(), Path("/x/repo/core/lib/../bin/agentboard"))
+
+
+
 if __name__ == "__main__":
     import unittest
 
