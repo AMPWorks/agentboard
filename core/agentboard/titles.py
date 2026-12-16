@@ -8,11 +8,18 @@ parent prompts since its last retitle, or has changed branch, a
 configurable `retitle_command` reads a short context on stdin and prints a
 new title. `agentboard title` lets a session or skill name itself.
 
-Precedence (top wins): a user's own /rename (`custom`), never replaced; the
-newest of a generated retitle (`generated`) or `agentboard title` (`cli`);
+Precedence (top wins): a user's own /rename (`custom`), never replaced here
+(but see `generated_session_names` below); the newest of a generated retitle (`generated`) or `agentboard title` (`cli`);
 Claude Code's `ai`/`summary` title; the first prompt (`fallback`).
+
+A hook can set Claude Code's session name, which the transcript records
+exactly like a /rename. So each session remembers the titles it had here
+(`sessions.generated_titles`), and with `generated_session_names` on,
+backfill treats a name matching one of them as `generated`, not `custom`.
 """
 
+import contextlib
+import json
 import os
 import shlex
 import shutil
@@ -32,6 +39,14 @@ RETITLE_TIMEOUT_SECS = 60
 # session's stream of tick prompts can't retitle it every refresh.
 MIN_RETITLE_INTERVAL_MINUTES = 60
 TITLE_MAX_CHARS = 60
+# Titles remembered per session (sessions.generated_titles), newest last.
+GENERATED_TITLES_KEPT = 20
+# Claude Code cuts a session name at this length, so nothing past it can
+# take part in a match and it isn't remembered.
+SESSION_NAME_MAX_CHARS = 200
+# A hook may shorten the name it sets, so a name at least this long also
+# matches a remembered title it is a prefix of.
+NAME_PREFIX_MIN_CHARS = 20
 CONTEXT_MAX_CHARS = 4000
 CONTEXT_TURNS = 6
 CONTEXT_TEXT_CHARS = 400
@@ -258,14 +273,100 @@ def run_command(command, context, timeout=RETITLE_TIMEOUT_SECS, cwd=None):
     return result.stdout
 
 
+def normalize_title(text) -> str:
+    """`text` with whitespace collapsed and stripped; case is kept."""
+    return " ".join((text or "").split())
+
+
+def known_generated_titles(row) -> tuple:
+    """The titles remembered for a session row, oldest first; () when the
+    column is empty or unreadable."""
+    try:
+        value = json.loads(row["generated_titles"] or "[]")
+    except (TypeError, ValueError):
+        return ()
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        return ()
+    return tuple(value)
+
+
+def _as_session_name(title) -> str:
+    """`title` normalized and cut to what Claude Code keeps of a name."""
+    return normalize_title(title)[:SESSION_NAME_MAX_CHARS].rstrip()
+
+
+def matches_title(name, known) -> bool:
+    """Whether a session name is one of the `known` titles, or a long enough
+    prefix of one."""
+    name = _as_session_name(name)
+    if not name:
+        return False
+    known = [_as_session_name(title) for title in known]
+    return name in known or (
+        len(name) >= NAME_PREFIX_MIN_CHARS and any(title.startswith(name) for title in known)
+    )
+
+
+def remember_generated_title(conn, tool, session_id, title) -> None:
+    """Add `title` to the session's remembered titles as the newest,
+    keeping GENERATED_TITLES_KEPT. A missing session is a no-op."""
+    title = _as_session_name(title)
+    row = conn.execute(
+        "SELECT generated_titles FROM sessions WHERE tool=? AND session_id=?", (tool, session_id)
+    ).fetchone()
+    if row is None or not title:
+        return
+    kept = [item for item in known_generated_titles(row) if item != title] + [title]
+    conn.execute(
+        "UPDATE sessions SET generated_titles=? WHERE tool=? AND session_id=?",
+        (json.dumps(kept[-GENERATED_TITLES_KEPT:]), tool, session_id),
+    )
+
+
+def _remember_replaced_title(conn, tool, session_id) -> None:
+    """Remember the title a new one is about to replace, unless the user set
+    it. A hook that copies the board's title into Claude Code leaves that
+    name in the transcript until the next prompt, and it may be one no
+    generator here produced (Claude Code's own `ai` title)."""
+    row = conn.execute(
+        "SELECT title, title_source, generated_titles FROM sessions "
+        "WHERE tool=? AND session_id=?", (tool, session_id),
+    ).fetchone()
+    if row is None or row["title_source"] == "custom":
+        return
+    if not matches_title(row["title"], known_generated_titles(row)):
+        remember_generated_title(conn, tool, session_id, row["title"])
+
+
+@contextlib.contextmanager
+def _write_transaction(conn):
+    """One BEGIN IMMEDIATE around a read and its writes, or the caller's
+    transaction when one is open."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.execute("COMMIT")
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
+
 def _record_attempt(conn, session, now_iso, *, title=None, count=None):
     if title is not None:
-        conn.execute(
-            "UPDATE sessions SET title=?, title_source='generated', retitled_at=?, "
-            "retitle_prompt_count=?, retitle_branch=? "
-            "WHERE tool=? AND session_id=? AND COALESCE(title_source, '') <> 'custom'",
-            (title, now_iso, count, session.get("branch"), session["tool"], session["session_id"]),
-        )
+        key = (session["tool"], session["session_id"])
+        with _write_transaction(conn):
+            _remember_replaced_title(conn, *key)
+            written = conn.execute(
+                "UPDATE sessions SET title=?, title_source='generated', retitled_at=?, "
+                "retitle_prompt_count=?, retitle_branch=? "
+                "WHERE tool=? AND session_id=? AND COALESCE(title_source, '') <> 'custom'",
+                (title, now_iso, count, session.get("branch"), *key),
+            ).rowcount
+            if written:
+                remember_generated_title(conn, *key, title)
     else:
         conn.execute(
             "UPDATE sessions SET retitled_at=? WHERE tool=? AND session_id=?",
@@ -320,19 +421,29 @@ def retitle_sessions(conn, config: dict, *, runner=None, now=None, cwd=None) -> 
 def set_cli_title(conn, tool, session_id, title, now=None) -> bool:
     """`agentboard title`: name a session (title_source='cli'). Resets the
     retitle baseline so a generated title is due only after the work moves
-    on again. A user's custom title is never replaced: returns False."""
+    on again. A user's custom title is never replaced: returns False, but
+    the name is still remembered, so a session whose hook-set name was taken
+    for a /rename is released once Claude Code reports this one. The name is
+    remembered as Claude Code would keep it, not as the shorter stored cut:
+    the hook may set all of it."""
     now = now or datetime.now(timezone.utc)
-    row = conn.execute(
-        "SELECT title_source, branch FROM sessions WHERE tool=? AND session_id=?",
-        (tool, session_id),
-    ).fetchone()
-    if row is None or row["title_source"] == "custom":
-        return False
-    conn.execute(
-        "UPDATE sessions SET title=?, title_source='cli', retitled_at=?, "
-        "retitle_prompt_count=?, retitle_branch=? WHERE tool=? AND session_id=?",
-        (title[:TITLE_MAX_CHARS * 2], _now_iso(now), parent_prompt_count(conn, tool, session_id),
-         row["branch"], tool, session_id),
-    )
-    return True
+    with _write_transaction(conn):
+        row = conn.execute(
+            "SELECT title_source, branch FROM sessions WHERE tool=? AND session_id=?",
+            (tool, session_id),
+        ).fetchone()
+        if row is None:
+            return False
+        if row["title_source"] == "custom":
+            remember_generated_title(conn, tool, session_id, title)
+            return False
+        _remember_replaced_title(conn, tool, session_id)
+        remember_generated_title(conn, tool, session_id, title)
+        conn.execute(
+            "UPDATE sessions SET title=?, title_source='cli', retitled_at=?, "
+            "retitle_prompt_count=?, retitle_branch=? WHERE tool=? AND session_id=?",
+            (title[:TITLE_MAX_CHARS * 2], _now_iso(now), parent_prompt_count(conn, tool, session_id),
+             row["branch"], tool, session_id),
+        )
+        return True
 

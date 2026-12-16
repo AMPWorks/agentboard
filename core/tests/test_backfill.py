@@ -1,12 +1,13 @@
 import json
 import sqlite3
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from agentboard import backfill
+from agentboard import backfill, titles
 from tests.helpers import AgentBoardTestCase
 
 
@@ -917,6 +918,163 @@ class TitleSourceTests(AgentBoardTestCase):
         self.assertIsNone(update("same", "ai", "same", "ai"))
         self.assertEqual(update("fb", "fallback", "AI", "ai"), ("AI", "ai"))
         self.assertIsNone(update("t", "ai", None, None))
+
+
+class GeneratedSessionNameTests(AgentBoardTestCase):
+    """`generated_session_names`: a hook-set session name parses as a custom
+    title; one the session already had here counts as generated."""
+
+    LONG = "Rework the importer so that it resumes from an offset"
+
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(backfill.set_use_generated_names, False)
+
+    def option(self, value=True):
+        (self.agentboard_home / "config.json").write_text(
+            json.dumps({"generated_session_names": value}))
+        backfill.load_generated_names_option()
+
+    def session(self, title, source, known=()):
+        self.conn.execute("DELETE FROM sessions")
+        self.conn.execute(
+            "INSERT INTO sessions(tool, session_id, title, title_source, generated_titles, "
+            "origin, updated_at) VALUES ('claude','s1',?,?,?,'hook',?)",
+            (title, source, json.dumps(list(known)),
+             datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")),
+        )
+
+    def parsed(self, name):
+        """The row's (title, source) after a transcript with this name."""
+        backfill.upsert_backfill_session(self.conn, "claude", "s1",
+                                         {"title": name, "title_source": "custom"})
+        return self.row()
+
+    def row(self):
+        return tuple(self.conn.execute(
+            "SELECT title, title_source FROM sessions WHERE session_id='s1'").fetchone())
+
+    def push(self, name):
+        return titles.set_cli_title(self.conn, "claude", "s1", name)
+
+    def test_title_update_table(self):
+        long, cut = self.LONG, self.LONG[:40]
+        kept = None
+        cases = [
+            # current title, source, parsed custom title, remembered, result
+            ("X", "ai", "X", (), kept),
+            (long, "ai", cut, (), kept),
+            (long, "summary", cut, (), kept),
+            (long, "fallback", cut, (), kept),
+            ("Y", "generated", "X", ("X", "Y"), kept),
+            ("Y", "cli", "X", ("X", "Y"), kept),
+            ("Y", "cli", "Y", ("X", "Y"), kept),
+            ("X", "custom", "X", ("X",), ("X", "generated")),
+            ("X", "custom", "Y", ("Y",), ("Y", "generated")),
+            (long, "custom", cut, (long,), (cut, "generated")),
+            ("Z", "ai", "X", ("X",), ("X", "generated")),
+            ("Z", "ai", cut, (long,), (cut, "generated")),
+            (None, None, "X", ("X",), ("X", "generated")),
+            # Whitespace is ignored, case is not.
+            ("Z", "ai", "a  b ", ("a b",), ("a  b ", "generated")),
+            ("Z", "ai", "x", ("X",), ("x", "custom")),
+            # Too short a prefix, or a name never seen: a real /rename.
+            (long, "ai", long[:10], (long,), (long[:10], "custom")),
+            ("Y", "cli", "Mine", ("X", "Y"), ("Mine", "custom")),
+            ("Mine", "custom", "Mine 2", ("X",), ("Mine 2", "custom")),
+            ("Mine", "custom", "Mine", ("X",), kept),
+        ]
+        for title, source, new, known, expected in cases:
+            with self.subTest(title=title, source=source, new=new, known=known):
+                self.assertEqual(
+                    backfill.title_update(title, source, new, "custom", known_generated=known),
+                    expected)
+
+    def test_other_parsed_sources_ignore_the_remembered_titles(self):
+        update = backfill.title_update
+        self.assertIsNone(update("X", "custom", "X", "ai", known_generated=("X",)))
+        self.assertEqual(update("Z", "ai", "X", "ai", known_generated=("X",)), ("X", "ai"))
+
+    def test_off_unless_the_config_says_true(self):
+        for value in (None, False, "true", 1):
+            with self.subTest(value=value):
+                self.option(value)
+                self.session("Y", "cli", ("X", "Y"))
+                self.assertEqual(self.parsed("X"), ("X", "custom"))
+        (self.agentboard_home / "config.json").unlink()
+        backfill.load_generated_names_option()
+        self.session("X", "ai")
+        self.assertEqual(self.parsed("X"), ("X", "custom"))
+
+    def test_a_pushed_name_survives_the_transcript_lagging_and_catching_up(self):
+        self.option()
+        self.session("Opening", "ai")
+        self.push("X")
+        self.push("Y")
+        self.assertEqual(self.parsed("X"), ("Y", "cli"))
+        self.assertEqual(self.parsed("Y"), ("Y", "cli"))
+        self.assertEqual(self.parsed("My own"), ("My own", "custom"))
+
+    def test_a_frozen_session_is_released_and_can_be_retitled(self):
+        self.option()
+        self.session("X", "custom")
+        self.assertEqual(self.parsed("X"), ("X", "custom"))
+        self.assertFalse(self.push("X"))
+        config = {"retitle_command": ["x"], "retitle_min_prompts": 1}
+        self.conn.execute("INSERT INTO events(ts, tool, session_id, event, text) VALUES "
+                          "('2026-01-01T00:00:00Z','claude','s1','UserPromptSubmit','p')")
+        self.assertEqual(titles.candidates(self.conn, config), [])
+        self.assertEqual(self.parsed("X"), ("X", "generated"))
+        self.assertEqual(len(titles.candidates(self.conn, config)), 1)
+        self.assertTrue(self.push("Z"))
+
+    def test_a_row_with_no_readable_remembered_titles(self):
+        # NULL is every row from before migration 13.
+        self.option()
+        for column in (None, "{bad"):
+            for name, expected in (("X", ("X", "ai")), ("Mine", ("Mine", "custom"))):
+                with self.subTest(column=column, name=name):
+                    self.session("X", "ai")
+                    self.conn.execute("UPDATE sessions SET generated_titles=?", (column,))
+                    self.assertEqual(self.parsed(name), expected)
+
+    def test_an_echoed_board_title_stays_known_after_a_retitle(self):
+        # A hook copied the board's ai title into Claude Code; the board then
+        # moved on, and the transcript still has the old name.
+        self.option()
+        self.session(self.LONG, "ai")
+        self.assertEqual(self.parsed(self.LONG[:40]), (self.LONG, "ai"))
+        self.push("Next")
+        self.assertEqual(self.parsed(self.LONG[:40]), ("Next", "cli"))
+
+    def test_a_name_longer_than_the_stored_title_is_known(self):
+        self.option()
+        name = "word " * 60 + "end"  # stored cut to 120 characters
+        self.session("Opening", "custom")
+        self.push(name)
+        self.assertEqual(self.parsed(name), (name, "generated"))
+        self.session("Opening", "ai")
+        self.push(name)
+        # Claude Code cuts a name at 200 characters.
+        self.assertEqual(self.parsed(name[:200]), (name[:titles.TITLE_MAX_CHARS * 2], "cli"))
+
+    def test_both_backfill_entry_points_read_the_option(self):
+        path = Path.home() / ".claude" / "projects" / "-tmp" / "s1.jsonl"
+        path.parent.mkdir(parents=True)
+        write_jsonl(path, [_user("start"), {"type": "custom-title", "customTitle": "X"},
+                           _assistant("x")])
+        runs = (
+            lambda: backfill.run_backfill(self.conn, days=30),
+            lambda: backfill.backfill_single_session(self.conn, "claude", "s1", str(path)),
+        )
+        for run in runs:
+            for value, expected in ((True, ("Y", "cli")), (False, ("X", "custom"))):
+                with self.subTest(value=value):
+                    (self.agentboard_home / "config.json").write_text(
+                        json.dumps({"generated_session_names": value}))
+                    self.session("Y", "cli", ("X", "Y"))
+                    run()
+                    self.assertEqual(self.row(), expected)
 
 
 class CorrectDaemonPidRowsTests(AgentBoardTestCase):

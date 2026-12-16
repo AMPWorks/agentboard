@@ -70,6 +70,12 @@ CONFIG_KEYS = (
         "At most this many sessions retitled per `refresh-links`; 0 turns it off.",
     ),
     ConfigKey(
+        "generated_session_names", "boolean", "false",
+        "A Claude Code session name that matches a title the session already had on the board "
+        "(a hook can set the name) counts as generated, not as your own /rename, so "
+        "retitling goes on.",
+    ),
+    ConfigKey(
         "prune_days", "integer >= 0", "90",
         "`prune` deletes sessions idle this many days (never one with an open needs_you "
         "note, a PR awaiting you, an active snooze or a live process) and dismissed notes "

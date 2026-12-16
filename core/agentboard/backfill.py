@@ -9,6 +9,7 @@ from pathlib import Path
 from . import db
 from . import diag
 from . import notes
+from . import titles
 from . import usage as usage_mod
 from .hook import (
     EXIT_COMMANDS, clean_entrypoint, clean_prompt_text, is_untrusted_daemon_pid, normalize_branch,
@@ -102,7 +103,9 @@ TITLE_TYPES = {"summary": "summary", "custom-title": "customTitle", "ai-title": 
 # Where a session's title came from (sessions.title_source). Precedence, top
 # wins: a user's own /rename ("custom"); the newest of an LLM retitle
 # ("generated") or `agentboard title` ("cli"); Claude Code's own summary
-# ("ai"/"summary"); the first prompt's first line ("fallback").
+# ("ai"/"summary"); the first prompt's first line ("fallback"). A name a hook
+# set also parses as "custom"; title_update tells them apart when
+# `generated_session_names` is on.
 TITLE_SOURCES = {"summary": "summary", "custom-title": "custom", "ai-title": "ai"}
 CUSTOM_TITLE_MARKER = '"custom-title"'
 
@@ -128,6 +131,23 @@ def set_injected_prefixes(prefixes) -> None:
 def load_injected_prefixes() -> None:
     """Read `prompt_injected_prefixes` from config.json for this run."""
     set_injected_prefixes(notes.injected_prefixes(notes.load_config(db.home_dir())))
+
+
+# `generated_session_names` from config.json, set once per backfill run: a
+# custom title matching one the session had here counts as generated.
+_use_generated_names = False
+
+
+def set_use_generated_names(enabled) -> None:
+    global _use_generated_names
+    _use_generated_names = enabled
+
+
+def load_generated_names_option() -> None:
+    """Read `generated_session_names` from config.json for this run; only a
+    JSON `true` turns it on."""
+    config = notes.load_config(db.home_dir())
+    set_use_generated_names(config.get("generated_session_names") is True)
 
 
 def _is_synthetic(text) -> bool:
@@ -915,11 +935,26 @@ def _restores_interactive(col, current, new_value, values) -> bool:
 
 # Title sources that only the user or an explicit retitle set, which a
 # transcript re-parse must not undo: "custom" yields only to a newer custom
-# title, "generated"/"cli" only to a custom one.
+# title, "generated"/"cli" only to a custom one. With `generated_session_names`
+# on, a custom title the session already had here does neither (title_update).
 PROTECTED_TITLE_SOURCES = {"custom", "generated", "cli"}
 
 
-def title_update(current_title, current_source, new_title, new_source):
+def _known_name_update(current_title, current_source, new_title, known_generated):
+    """title_update for a parsed custom title with `generated_session_names`
+    on: (whether the name is a known one, the update to make if so)."""
+    remembered = titles.matches_title(new_title, known_generated)
+    echoed = current_source != "custom" and titles.matches_title(new_title, (current_title,))
+    if not (remembered or echoed):
+        return False, None
+    # An echo of the board's own title changes nothing. Nor does a known name
+    # over a generated or pushed title: the transcript can be a turn behind.
+    if current_source in ("generated", "cli") or not remembered:
+        return True, None
+    return True, (new_title, "generated")
+
+
+def title_update(current_title, current_source, new_title, new_source, known_generated=None):
     """(title, title_source) a re-parse should write, or None to keep.
 
     The hook never writes titles, so unlike the other columns a title may
@@ -929,12 +964,23 @@ def title_update(current_title, current_source, new_title, new_source):
     whose source is unknown); a custom title yields only to a different
     custom title; a generated or `agentboard title` title only to a custom
     one. A missing new source counts as "ai" (an older caller's title).
+
+    `known_generated` is the session's remembered titles when
+    `generated_session_names` is on, None when it is off. A parsed custom
+    title matching one of them, or the current non-custom title, was set by
+    a hook: it never makes the title custom, and it turns a custom title
+    back into a generated one.
     """
     if not new_title:
         if current_title is not None and _is_known_bad_value("title", current_title):
             return None, None
         return None
     new_source = new_source or "ai"
+    if new_source == "custom" and known_generated is not None:
+        known, update = _known_name_update(
+            current_title, current_source, new_title, known_generated)
+        if known:
+            return update
     if current_title is None or _is_known_bad_value("title", current_title):
         return new_title, new_source
     if current_source == "custom":
@@ -1011,7 +1057,9 @@ def upsert_backfill_session(conn, tool, session_id, fields: dict):
         )
         return "inserted"
 
-    title = title_update(row["title"], row["title_source"], values["title"], title_source)
+    known_generated = titles.known_generated_titles(row) if _use_generated_names else None
+    title = title_update(row["title"], row["title_source"], values["title"], title_source,
+                         known_generated=known_generated)
 
     if row["origin"] == "hook":
         sets = []
@@ -1143,6 +1191,7 @@ def backfill_single_session(conn, tool, session_id, transcript_path=None):
         return "missing-file"
 
     load_injected_prefixes()
+    load_generated_names_option()
     try:
         if tool == "claude":
             base_offset, todos_state = stored_todo_scan(conn, tool, session_id)
@@ -1194,6 +1243,7 @@ def run_backfill(conn, days=30):
     stats = {"claude": 0, "codex": 0, "errors": 0, "daemon_pid_corrected": 0}
     started = time.monotonic()
     load_injected_prefixes()
+    load_generated_names_option()
 
     conn.execute("BEGIN IMMEDIATE")
     try:

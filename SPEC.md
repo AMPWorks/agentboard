@@ -339,7 +339,9 @@ Idempotent. Never overwrite fields that came from hooks (origin=hook) except fil
   `ai-title`/`summary`, else first prompt first line (`fallback`). A re-parse may replace a
   hook-origin row's title (the hook never writes one), but a fallback never replaces a real
   title, a custom title yields only to a newer custom one, and a generated or `cli` title
-  only to a custom one.
+  only to a custom one. With `generated_session_names` on (default off), a `custom-title` that
+  matches a title the session already had here (`sessions.generated_titles`) counts as
+  `generated` (a hook can set the name).
 - Titles that follow the work (added later): Claude Code writes `ai-title` once and repeats
   it, so `refresh-links` retitles sessions with `retitle_min_prompts` (default 5) new parent
   prompts since their last retitle, or a branch change since then, by running
