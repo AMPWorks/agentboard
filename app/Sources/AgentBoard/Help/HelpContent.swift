@@ -311,7 +311,7 @@ enum HelpContent {
             .heading("Ticket patterns"),
             .paragraph("`ticket_patterns` in config.json turns ticket references in a session's branch name or first prompt into links: each pattern is a regular expression and a URL with `{ref}` where the match goes. Nothing is matched until you add a pattern."),
             .heading("Titles that follow the work"),
-            .paragraph("Claude Code names a session once, so a long-lived session keeps its opening summary. `refresh-links` retitles a session once it has `retitle_min_prompts` (default 5) new prompts since its last retitle, or changed branch, by running `retitle_command` (default: the local `claude` CLI with Haiku) on a short summary of its recent prompts and replies; at most `retitle_max_per_run` (default 5) sessions per run, and at most once an hour per session. Done, ended, user-named and week-idle sessions are left alone. Set `\"retitle_command\": null` to turn it off."),
+            .paragraph("Claude Code names a session once, so a long-lived session keeps its opening summary. `refresh-links` retitles a session once it has `retitle_min_prompts` (default 5) new prompts since its last retitle, or changed branch, by running `retitle_command` (default: the local `claude` CLI with Haiku) on a short summary of its recent prompts and replies; at most `retitle_max_per_run` (default 5) sessions per run, and at most once an hour per session. Done, ended, user-named and week-idle sessions are left alone. Set `\"retitle_command\": null` to turn it off. If a hook sets Claude Code's session name, set `\"generated_session_names\": true` so a name the board already had for the session doesn't count as your own `/rename`; to pin a title then, rename to something new."),
         ])
 
     // MARK: - Machines (peer sync)
@@ -455,6 +455,7 @@ enum HelpContent {
                 HelpRow(key: "`retitle_command`", value: "Argv list or shell-style string, or `null`. Default: the local `claude` CLI with Haiku, when installed. Reads a session's recent context on stdin and prints a new title. `null` turns retitling off."),
                 HelpRow(key: "`retitle_min_prompts`", value: "Integer ≥ 1, default `5`. New prompts since the last retitle before a session is retitled again."),
                 HelpRow(key: "`retitle_max_per_run`", value: "Integer ≥ 0, default `5`. At most this many sessions retitled per `refresh-links`; `0` turns it off."),
+                HelpRow(key: "`generated_session_names`", value: "`true` or `false`, default `false`. `true`: a Claude Code session name that matches a title the session already had on the board (a hook can set the name) counts as generated, not as your own `/rename`, so retitling goes on."),
                 HelpRow(key: "`prune_days`", value: "Integer ≥ 0, default `90`. The daily `prune` deletes sessions idle this many days, with their events, links and updates, and dismissed updates older than this. A session with an open needs_you update, a PR awaiting you, an active snooze or a live process is never deleted. `0` never deletes."),
                 HelpRow(key: "`compact_days`", value: "Integer ≥ 0, default `7`. The daily `prune` deletes tool-use and subagent events, and permission denials, older than this many days (prompts, replies and session start and end are kept). `0` never compacts."),
                 HelpRow(key: "`log_level`", value: "`debug`, `info`, `warn` or `error`, default `info`. The diagnostic log's level; the `AGENTBOARD_LOG_LEVEL` environment variable wins over it."),
@@ -474,6 +475,7 @@ enum HelpContent {
               "prompt_injected_prefixes": ["<task-notification>", "<agent-message", "<cross-session-message"],
               "retitle_min_prompts": 5,
               "retitle_max_per_run": 5,
+              "generated_session_names": false,
               "prune_days": 90,
               "compact_days": 7,
               "log_level": "info"

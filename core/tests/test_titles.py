@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -136,6 +137,48 @@ class RetitleTests(AgentBoardTestCase):
         count, runner = self.retitle()
         self.assertEqual((count, runner.calls), (0, []))
         self.assertEqual(self.row()["title"], "My name")
+
+    def test_retitle_remembers_the_new_title_and_the_one_it_replaced(self):
+        self.session(prompts=5)
+        self.retitle()
+        self.assertEqual(titles.known_generated_titles(self.row()),
+                         ("PR #4 author investigation", "New work title"))
+
+    def test_retitle_of_a_session_renamed_meanwhile_remembers_nothing(self):
+        self.session(prompts=5)
+
+        def runner(command, context, timeout=None, cwd=None):
+            self.conn.execute("UPDATE sessions SET title='Mine', title_source='custom'")
+            return "Too late"
+
+        self.retitle(runner=runner)
+        row = self.row()
+        self.assertEqual((row["title"], row["title_source"]), ("Mine", "custom"))
+        self.assertIsNone(row["generated_titles"])
+
+    def record_title(self):
+        titles._record_attempt(self.conn, self.row(), iso(NOW), title="New", count=5)
+
+    def test_recording_a_retitle_joins_the_callers_transaction(self):
+        self.session()
+        before = self.row()
+        self.conn.execute("BEGIN IMMEDIATE")
+        self.record_title()
+        self.assertTrue(self.conn.in_transaction)
+        self.assertEqual(self.row()["title"], "New")
+        self.conn.execute("ROLLBACK")
+        self.assertEqual(self.row(), before)
+
+    def test_a_failed_retitle_write_leaves_nothing_remembered(self):
+        self.session()
+        before = self.row()
+        # Fails the title write, after the replaced title was remembered.
+        self.conn.execute("CREATE TEMP TRIGGER no_title BEFORE UPDATE OF title ON sessions "
+                          "BEGIN SELECT RAISE(ABORT, 'no title'); END")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "no title"):
+            self.record_title()
+        self.assertFalse(self.conn.in_transaction)
+        self.assertEqual(self.row(), before)
 
     def test_failing_command_is_logged_and_leaves_the_title(self):
         self.session(prompts=5)
@@ -309,6 +352,70 @@ class TitleCommandTests(AgentBoardTestCase):
         self.conn.execute("UPDATE sessions SET title='Mine', title_source='custom'")
         self.assertEqual(cli.main(["title", "--text", "Other", "--session", "claude:s1"]), 0)
         self.assertEqual(self.row()["title"], "Mine")
+
+    def known(self):
+        return titles.known_generated_titles(self.row())
+
+    def test_title_command_remembers_each_name_newest_last(self):
+        for name in ("A", "B", "A"):
+            cli.main(["title", "--text", name, "--session", "claude:s1"])
+        self.assertEqual(self.known(), ("Old", "B", "A"))
+
+    def test_refused_title_is_remembered_but_changes_nothing_else(self):
+        self.conn.execute("UPDATE sessions SET title='Mine', title_source='custom'")
+        before = self.row()
+        cli.main(["title", "--text", "Pushed", "--session", "claude:s1"])
+        self.assertEqual(self.known(), ("Pushed",))
+        self.assertEqual(dict(self.row(), generated_titles=None), before)
+
+    def test_remembered_titles_are_capped(self):
+        for i in range(titles.GENERATED_TITLES_KEPT + 5):
+            titles.remember_generated_title(self.conn, "claude", "s1", f"name  {i} ")
+        known = self.known()
+        self.assertEqual(len(known), titles.GENERATED_TITLES_KEPT)
+        self.assertEqual((known[0], known[-1]), ("name 5", "name 24"))
+
+    def test_a_remembered_title_is_cut_where_claude_code_cuts_a_name(self):
+        limit = titles.SESSION_NAME_MAX_CHARS
+        for source in ("ai", "custom"):
+            with self.subTest(source=source):
+                self.conn.execute("UPDATE sessions SET title='Old', title_source=?, "
+                                  "generated_titles=NULL", (source,))
+                titles.set_cli_title(self.conn, "claude", "s1", "x" * 5000)
+                self.assertEqual(self.known()[-1], "x" * limit)
+        self.assertTrue(titles.matches_title("x" * limit, self.known()))
+
+    def test_a_space_at_the_cut_is_dropped(self):
+        name = "a" * (titles.SESSION_NAME_MAX_CHARS - 1)
+        titles.set_cli_title(self.conn, "claude", "s1", name + " tail")
+        self.assertEqual(self.known()[-1], name)
+        self.assertTrue(titles.matches_title(name, self.known()))
+
+    def test_a_long_name_with_a_double_space_still_matches(self):
+        # Claude Code cuts the raw name, so its 200 characters normalize to 199.
+        pushed = "word  " + "x" * 5000
+        titles.set_cli_title(self.conn, "claude", "s1", pushed)
+        name = pushed[:titles.SESSION_NAME_MAX_CHARS]
+        self.assertNotIn(titles.normalize_title(name), self.known())
+        self.assertTrue(titles.matches_title(name, self.known()))
+
+    def test_a_failed_title_write_leaves_nothing_remembered(self):
+        before = self.row()
+        self.conn.execute("CREATE TEMP TRIGGER no_title BEFORE UPDATE OF title ON sessions "
+                          "BEGIN SELECT RAISE(ABORT, 'no title'); END")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "no title"):
+            titles.set_cli_title(self.conn, "claude", "s1", "New")
+        self.assertFalse(self.conn.in_transaction)
+        self.assertEqual(self.row(), before)
+
+    def test_remembering_for_a_missing_session_is_a_no_op(self):
+        titles.remember_generated_title(self.conn, "claude", "nope", "x")
+        self.assertFalse(titles.set_cli_title(self.conn, "claude", "nope", "x"))
+
+    def test_unreadable_remembered_titles_are_empty(self):
+        for bad in (None, "", "{bad", '{"a": 1}', '"x"', "3", "null", '["ok", 1]'):
+            with self.subTest(bad=bad):
+                self.assertEqual(titles.known_generated_titles({"generated_titles": bad}), ())
 
     def test_generated_retitle_replaces_a_cli_title_once_due(self):
         cli.main(["title", "--text", "Named by skill", "--session", "claude:s1"])

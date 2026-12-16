@@ -69,6 +69,14 @@ def _python3_stub_env(bindir: Path) -> dict:
 
 
 class SnapshotTests(AgentBoardTestCase):
+    def test_remembered_titles_stay_out_of_the_snapshot(self):
+        insert_session(self.conn, session_id="s1", last_event="Stop")
+        self.conn.execute("UPDATE sessions SET generated_titles='[\"x\"]'")
+        entries = cli.build_snapshot(self.conn, include_all=True)["sessions"]
+        self.assertEqual(len(entries), 1)
+        for entry in entries:
+            self.assertNotIn("generated_titles", entry)
+
     def test_contract_shape(self):
         insert_session(self.conn, session_id="s1", last_event="Stop")
         snapshot = cli.build_snapshot(self.conn, include_all=True)

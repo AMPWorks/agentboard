@@ -257,7 +257,7 @@ class DbTests(AgentBoardTestCase):
         old.close()
         conn = db.connect(path)
         try:
-            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], 12)
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
             session = conn.execute("SELECT * FROM sessions").fetchone()
             self.assertEqual(session["title"], "kept")
             self.assertEqual(session["tmux_pane"], "%3")
@@ -271,12 +271,31 @@ class DbTests(AgentBoardTestCase):
                 for row in self.conn.execute("PRAGMA table_info(sessions)")}
         self.assertEqual(cols.get("entrypoint"), "TEXT")
 
+    def test_migration_13_adds_generated_titles_to_a_v12_database(self):
+        path = self.tmp_path / "v12.db"
+        old = sqlite3.connect(str(path), isolation_level=None)
+        for version in range(1, 13):
+            old.executescript(db._MIGRATIONS[version])
+        old.execute("PRAGMA user_version = 12")
+        old.execute("INSERT INTO sessions(tool, session_id, title, title_source) "
+                    "VALUES ('claude', 's1', 'Kept', 'cli')")
+        old.close()
+        conn = db.connect(path)
+        try:
+            self.assertEqual(conn.execute("PRAGMA user_version").fetchone()[0], db.SCHEMA_VERSION)
+            row = conn.execute("SELECT * FROM sessions").fetchone()
+            self.assertEqual((row["title"], row["title_source"]), ("Kept", "cli"))
+            self.assertIsNone(row["generated_titles"])
+        finally:
+            conn.close()
+
     def test_existing_migrations_are_unchanged(self):
         # Migrations already applied in the field are never edited.
         self.assertEqual(sorted(db._MIGRATIONS)[:9], [1, 2, 3, 4, 5, 6, 7, 8, 9])
         self.assertEqual(max(db._MIGRATIONS), db.SCHEMA_VERSION)
         self.assertNotIn("tmux", db._MIGRATIONS[10])
         self.assertNotIn("entrypoint", db._MIGRATIONS[11])
+        self.assertNotIn("generated_titles", db._MIGRATIONS[12])
         self.assertIn("ALTER TABLE sessions ADD COLUMN retitle_branch TEXT;", db._MIGRATIONS[6])
         self.assertNotIn("prompt_kind", db._MIGRATIONS[6])
         self.assertNotIn("context_tokens", db._MIGRATIONS[7])

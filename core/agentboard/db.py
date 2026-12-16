@@ -6,7 +6,7 @@ from pathlib import Path
 
 DB_FILENAME = "agentboard.db"
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 _MIGRATIONS = {
     1: """
@@ -183,6 +183,13 @@ _MIGRATIONS = {
     # sessions and `focus` can open them in the desktop app.
     12: """
     ALTER TABLE sessions ADD COLUMN entrypoint TEXT;
+    """,
+    # The session's generated and `agentboard title` names, as a JSON list of
+    # strings, newest last (titles.remember_generated_title). Backfill reads
+    # it to tell a name a hook set in Claude Code from a user's own /rename
+    # (`generated_session_names`).
+    13: """
+    ALTER TABLE sessions ADD COLUMN generated_titles TEXT;
     """,
 }
 

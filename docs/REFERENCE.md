@@ -295,7 +295,11 @@ modified within the window. It streams files rather than loading them whole, and
 re-running it never overwrites a field a live hook already set, only fills in ones that are
 still `NULL` — except the title, which hooks never write: a newer Claude Code title replaces an
 older one, a `/rename` (custom title) beats any generated one, and a first-prompt fallback never
-replaces a real title.
+replaces a real title. With `generated_session_names` on, a session name that matches a title the
+session already had on the board (exactly, or as a prefix of 20 or more characters) is taken as
+set by a hook, not by `/rename`: it counts as generated, and a title it had pinned is released.
+While the hook's name repeats the board's own title, a newer title from Claude Code itself isn't
+picked up; a retitle or `agentboard title` still changes it.
 
 The open-todo count (`todos_open`) needs the whole transcript (task updates are deltas), so it is
 scanned incrementally: each session stores the byte offset the scan reached and the task state at
@@ -592,7 +596,10 @@ these generic mechanisms, all handled in `core/agentboard/links.py`:
    itself; give any of `--text`, `--model` and `--context-tokens`, and a context size never
    replaces a newer measurement (see [Plan usage and context](#plan-usage-and-context)). `agentboard title` names the session until the work moves on
    far enough for a generated retitle; a title you set yourself in Claude Code (`/rename`) is
-   never replaced.
+   never replaced. A hook that sets Claude Code's session name looks just like `/rename`; if you
+   run one that also passes its names to `agentboard title`, set `generated_session_names` to
+   `true` in config.json so they don't pin the title. The catch: a `/rename` to a name the session
+   already had on the board doesn't pin it either, so pick a new one.
 
    If `--session` is omitted, the session is resolved in order: a session-identifying
    environment variable the calling tool set (`CLAUDE_CODE_SESSION_ID`, `CODEX_SESSION_ID` /
@@ -1704,6 +1711,7 @@ defaults (`io.github.agentboard`). Every key core reads is registered in
 | `retitle_command` | argv list, string, or `null` | the local `claude` CLI with Haiku | Reads a session's recent context on stdin and prints a new title; `null` turns retitling off. |
 | `retitle_min_prompts` | integer >= 1 | `5` | New prompts since the last retitle before a session is retitled again. |
 | `retitle_max_per_run` | integer >= 0 | `5` | At most this many sessions retitled per `refresh-links`; `0` turns it off. |
+| `generated_session_names` | boolean | `false` | `true`: a Claude Code session name that matches a title the session already had on the board (a hook can set the name) counts as generated, not as your own `/rename`, so retitling goes on. |
 | `prune_days` | integer >= 0 | `90` | `prune` deletes sessions idle this many days (never one with an open `needs_you` note, a PR awaiting you, an active snooze or a live process) and dismissed notes older than this; `0` never deletes. |
 | `compact_days` | integer >= 0 | `7` | `prune` deletes tool-use and subagent events, and permission denials, older than this many days; `0` never compacts. |
 | `log_level` | `debug`/`info`/`warn`/`error` | `info` | The diagnostic log's level; `AGENTBOARD_LOG_LEVEL` wins over it. |
@@ -1722,6 +1730,7 @@ defaults (`io.github.agentboard`). Every key core reads is registered in
   "prompt_injected_prefixes": ["<task-notification>", "<agent-message", "<cross-session-message"],
   "retitle_min_prompts": 5,
   "retitle_max_per_run": 5,
+  "generated_session_names": false,
   "prune_days": 90,
   "compact_days": 7,
   "log_level": "info"

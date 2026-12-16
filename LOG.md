@@ -1288,3 +1288,22 @@ build against a temp copy of `settings.d/` with the builder's own `--dry-run`.
 `core` symlink beside a `core.d` store, and only then the `__file__` path with `bin/..`
 collapsed; it still never resolves the path it returns. The layered tests run against a stub
 builder; an opt-in test runs the same round trip against the real one to keep the stub honest.
+
+## 2026-12-16 07:15:08 UTC — A session name set by a hook can count as generated
+
+A hook can set Claude Code's session name (`sessionTitle`), and the transcript records it exactly
+like a `/rename`: the same `custom-title` record, with nothing to tell them apart. AgentBoard took
+it as the user's own title and never retitled that session again. With the new
+`generated_session_names` config key (default off), a name the session already had on the board
+counts as generated, and a session it had pinned is released.
+
+Each session remembers its last 20 titles (`sessions.generated_titles`, migration 13): the
+retitler's, those given to `agentboard title`, and the one each replaced. Comparing with the
+current title alone would fail, because a new name reaches the board a prompt before it reaches
+the transcript, and a backfill in between sees the previous one. A marker file was rejected since
+it would tie AgentBoard to one hook. A name refused on a user-titled session is remembered too, so
+one lost push doesn't pin a session for good. Hooks shorten names and Claude Code cuts them at 200
+characters, so a prefix of 20 or more characters also matches.
+
+The trade-off: with the key on, a `/rename` to a name the session already had doesn't pin it.
+Titles are remembered even with the key off, so turning it on also works for sessions already open.
