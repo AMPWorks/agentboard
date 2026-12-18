@@ -129,7 +129,7 @@ struct MachinesSettingsSection: View {
                 thisMac(info)
                 let chips = MachineChip.labels(for: info.peers.map { Machine(id: $0.id, name: $0.name) })
                 ForEach(info.peers) { peer in
-                    PeerRow(peer: peer, chip: chips[peer.id] ?? MachineChip.initial(peer.name),
+                    PeerRow(peer: peer, own: info.keys, chip: chips[peer.id] ?? MachineChip.initial(peer.name),
                             store: store, remove: { removing = peer })
                         .settingsAnchor(SettingsCatalog.pairedMachines, scrolls: false)
                 }
@@ -282,6 +282,9 @@ struct MachinesSettingsSection: View {
             .help(SettingsCatalog.copyPairingCode.help)
             .settingsAnchor(SettingsCatalog.copyPairingCode)
         }
+        KeyLines(text: PeerKeysDisplay.ownText(info.keys),
+                 fingerprints: PeerKeysDisplay.fingerprints(key: info.keys?.keyFingerprint,
+                                                            hostKey: info.keys?.hostKeyFingerprint))
     }
 
     private func hasUnsavedAddress(_ info: PeersInfo) -> Bool {
@@ -305,9 +308,38 @@ struct MachinesSettingsSection: View {
     }
 }
 
-/// One paired Mac: status, editable host, the allow-opening switch, Remove.
+/// A line about post-quantum keys and the fingerprints to compare with
+/// what the other Mac shows.
+private struct KeyLines: View {
+    let text: String?
+    let fingerprints: [String]
+
+    var body: some View {
+        if text != nil || !fingerprints.isEmpty {
+            VStack(alignment: .leading, spacing: 2) {
+                if let text {
+                    Text(text)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                ForEach(fingerprints, id: \.self) { line in
+                    Text(line)
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .help("Both Macs show the same fingerprint for one key")
+                }
+            }
+        }
+    }
+}
+
+/// One paired Mac: status, its keys, editable host, the allow-opening switch, Remove.
 private struct PeerRow: View {
     let peer: Peer
+    /// This Mac's own keys, which decide what it can do with the peer's.
+    let own: OwnKeys?
     /// The Mac's chip label, as its rows show it.
     let chip: String
     @ObservedObject var store: SnapshotStore
@@ -335,6 +367,14 @@ private struct PeerRow: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            KeyLines(text: PeerKeysDisplay.rowText(peer, own: own),
+                     fingerprints: PeerKeysDisplay.fingerprints(key: peer.keys?.key.fingerprint,
+                                                                hostKey: peer.keys?.hostKey.fingerprint))
+            if let windows = PeerKeysDisplay.oldWindowsText(peer, sessions: store.snapshot.sessions) {
+                Text(windows)
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if let advice = MachinesDisplay.addressAdvice(peer) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(advice)

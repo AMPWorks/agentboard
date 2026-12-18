@@ -32,6 +32,67 @@ def _emit(data):
 
 # -- peers ------------------------------------------------------------------------
 
+def _half(peer, field, prefix, capable, held):
+    """One of a paired Mac's two keys as Settings shows it: (its `pq` entry,
+    how that half is authenticated now: `pq`, `ed25519` or `mixed`). `held`
+    is what authorized_keys or known_hosts has for that Mac: a key only
+    counts as switched when the file agrees with config.json."""
+    key = peer.get(field)
+    classic = any(peers.valid_key(k) for k in held)
+    if not key:
+        state = "none"
+    elif capable is None:
+        state = "unknown"
+    elif not capable:
+        state = "unusable"
+    elif peer.get(f"{prefix}_pending"):
+        state = "pending"
+    else:
+        state = "cleanup" if classic else "active"
+    info = {"state": state, "source": peer.get(f"{prefix}_source"), "at": peer.get(f"{prefix}_at"),
+            "fingerprint": peers.key_fingerprint(key)}
+    if state == "none" or (state in ("unknown", "unusable") and key not in held):
+        return info, "ed25519"
+    if state in ("active", "unknown", "unusable") and held == [key]:
+        return info, "pq"
+    return info, "mixed"
+
+
+def _auth(*halves) -> str:
+    return halves[0] if len(set(halves)) == 1 else "mixed"
+
+
+def _peer_pq(peer, capable, inbound, cache):
+    """(`auth`, `pq`, `pair_again`) of one row of `peers list`."""
+    cached = cache.get("pq") if isinstance((cache or {}).get("pq"), dict) else {}
+
+    def names(field):
+        value = cached.get(field)
+        return [n for n in ("key", "host_key") if isinstance(value, list) and n in value]
+
+    # A line holding the key without the `pq` word counts as not switched.
+    lines = [key if word or not peers.valid_pq_key(key) else None
+             for key, word in peers.marked_keys(peer["id"])]
+    key, key_auth = _half(peer, "pq_public_key", "pq_key", inbound, lines)
+    host, host_auth = _half(peer, "pq_host_key", "pq_host", capable,
+                            peers.known_host_keys(peer["id"]))
+    error = cached.get("host_trial_error")
+    host["trial_error"] = error if host["state"] == "pending" and isinstance(error, str) else None
+    offered = cached.get("offered") if isinstance(cached.get("offered"), dict) else {}
+    pq = {"key": key, "host_key": host,
+          "offered": {n: offered.get(n) is True for n in ("key", "host_key")},
+          "conflict": names("conflict"), "refused": names("refused")}
+    return _auth(key_auth, host_auth), pq, bool(pq["conflict"] or pq["refused"])
+
+
+def _code_auth(parsed) -> str:
+    """The `auth` pairing with a code would give."""
+    if not (parsed["pq_public_key"] or parsed["pq_host_key"]):
+        return "ed25519"
+    return _auth("pq" if parsed["pq_public_key"] and peers.inbound_capable() else "ed25519",
+                 "pq" if parsed["pq_host_key"] and peers.pq_capable() else "ed25519")
+
+
 def _list_payload(now=None, run=subprocess.run, connect=None):
     now = now or datetime.now(timezone.utc)
     config = peers.load_config()
@@ -42,17 +103,23 @@ def _list_payload(now=None, run=subprocess.run, connect=None):
     candidates = peer_address.candidates(run)
     address = peers.advertised_address(config, run, candidates=candidates)
     code, code_error = None, None
+    # Read once: the code and the status lines below show the same keys.
+    peers.ensure_pq_keypair(run=run)
+    own = peers.own_pq_keys(run=run, connect=connect)
     try:
-        code = peers.build_code(run=run, address=address["address"])
+        code = peers.build_code(run=run, address=address["address"], own=own)
     except peers.PeerError as exc:
         code_error = str(exc)
     _entries, peer_list = peers.remote_entries(config, now)
     authorized = peers.authorized_ids()
+    inbound = peers.inbound_capable(run) if peer_list else None
     for item in peer_list:
         found = peers.find_peer(config, item["id"]) or {}
         item["user"] = found.get("user")
         item["authorized"] = item["id"] in authorized
         item["fingerprint"] = found.get("fingerprint")
+        item["auth"], item["pq"], item["pair_again"] = _peer_pq(
+            found, own["capable"], inbound, peers.read_cache(item["id"]))
     return {
         "machine": machine,
         "code": code["code"] if code else None,
@@ -65,6 +132,10 @@ def _list_payload(now=None, run=subprocess.run, connect=None):
         "address_candidates": candidates,
         "remote_login": peers.remote_login_status(connect) if connect else peers.remote_login_status(),
         "share": peers.share_level(config),
+        "pq": {"capable": own["capable"], "key": own["key"] is not None,
+               "host_key": own["host_key_state"],
+               "key_fingerprint": peers.key_fingerprint(own["key"]),
+               "host_key_fingerprint": peers.key_fingerprint(own["host_key"])},
         "peers": peer_list,
     }
 
@@ -84,7 +155,13 @@ def cmd_peers(args):
                       f"share {payload['share']}, Remote Login {payload['remote_login']}")
                 for p in payload["peers"]:
                     print(f"{p['status']:<12} {p['name']:<24} {p['host']} "
-                          f"({p['session_count']} sessions)")
+                          f"({p['session_count']} sessions), keys {p['auth']}")
+                    for label, half in (("key", p["pq"]["key"]), ("host key", p["pq"]["host_key"])):
+                        if half["state"] != "none":
+                            print(f"{'':<12} post-quantum {label}: {half['state']} "
+                                  f"{half['fingerprint']}")
+                    if p["pair_again"]:
+                        print(f"{'':<12} pair it again with its new code")
             return 0
         if action == "add":
             if args.dry_run:
@@ -99,7 +176,8 @@ def cmd_peers(args):
                          "error": (peers.COPIED_IDENTITY_ERROR if relation == "copied"
                                    else peers.OWN_CODE_ERROR if relation == "own" else None),
                          "known": previous is not None, "replaces": replaces or None,
-                         "current_host": previous.get("host") if previous else None})
+                         "current_host": previous.get("host") if previous else None,
+                         "auth": _code_auth(parsed)})
                 return 0
             allow = None if args.allow_open is None else args.allow_open == "on"
             peer = peers.add_peer(args.code, host=args.host, name=args.name, allow_open=allow)
@@ -158,9 +236,17 @@ def _ssh_path_option(name, path) -> str:
     return '%s="%s"' % (name, text.replace("%", "%%"))
 
 
-def ssh_argv(peer, remote_command, tty=False, home=None):
-    """The ssh argv for one call to `peer`'s gate: AgentBoard's own key and
+def ssh_argv(peer, remote_command, tty=False, home=None, capable=None, trial=False):
+    """The ssh argv for one call to `peer`'s gate: AgentBoard's own keys and
     known_hosts only, the host key pinned under its alias, no prompts.
+
+    Where this Mac's ssh has the post-quantum key type (`capable`, default
+    peers.pq_capable()), its key of that type is offered first and the
+    Ed25519 one second: the peer decides which it accepts, so the order is
+    no security control. Exactly one host key type is accepted: the
+    post-quantum one once it is confirmed, or with `trial` (peer-sync only)
+    while it is still pending. Elsewhere no option may name the type, since
+    ssh refuses a list with a name it doesn't know.
 
     Raises PeerUnavailable when AgentBoard's key or pinned known_hosts is
     missing: ssh would otherwise skip the missing key and offer the user's
@@ -173,6 +259,16 @@ def ssh_argv(peer, remote_command, tty=False, home=None):
     if not known_hosts.is_file():
         raise PeerUnavailable("the pinned host keys are missing on this Mac; "
                               "remove the machine and pair it again")
+    if capable is None:
+        capable = peers.pq_capable()
+    pins_pq = bool(peer.get("pq_host_key")) and (trial or not peer.get("pq_host_pending"))
+    if capable is None and pins_pq:
+        raise PeerUnavailable("couldn't check this Mac's OpenSSH; trying again")
+    identities = ["-o", _ssh_path_option("IdentityFile", key)]
+    if capable and peers.pq_key_path(home).is_file():
+        identities = ["-o", _ssh_path_option("IdentityFile", peers.pq_key_path(home)), *identities,
+                      "-o", f"PubkeyAcceptedAlgorithms={peers.PQ_KEY_TYPE},ssh-ed25519"]
+    host_key_type = peers.PQ_KEY_TYPE if capable and pins_pq else "ssh-ed25519"
     argv = [
         "/usr/bin/ssh", "-tt" if tty else "-T",
         # No ssh_config at all: a personal IdentityFile from it would log in
@@ -180,9 +276,9 @@ def ssh_argv(peer, remote_command, tty=False, home=None):
         # VerifyHostKeyDNS from it would bypass the pinned host key.
         "-F", "none",
         # IdentityFile as an option, not -i: it keeps the identity list at
-        # this one file even if it disappears between the check above and
+        # these files even if one disappears between the check above and
         # ssh reading it.
-        "-o", _ssh_path_option("IdentityFile", key),
+        *identities,
         "-o", "IdentitiesOnly=yes",
         "-o", "IdentityAgent=none",
         "-o", "BatchMode=yes",
@@ -190,6 +286,7 @@ def ssh_argv(peer, remote_command, tty=False, home=None):
         "-o", "GlobalKnownHostsFile=/dev/null",
         "-o", "StrictHostKeyChecking=yes",
         "-o", f"HostKeyAlias={peers.host_alias(peer['id'])}",
+        "-o", f"HostKeyAlgorithms={host_key_type}",
         "-o", "ConnectTimeout=5",
         "-o", "ServerAliveInterval=15",
         "-o", "ServerAliveCountMax=2",
@@ -200,7 +297,12 @@ def ssh_argv(peer, remote_command, tty=False, home=None):
         "-o", "ForwardX11=no",
         "-o", "VerifyHostKeyDNS=no",
         "-o", "PermitLocalCommand=no",
-        "-o", "LogLevel=ERROR",
+        # An exact list: nothing classical is offered.
+        "-o", f"KexAlgorithms={peers.PQ_KEX}",
+        # ssh names a failed negotiation (no common key exchange or host key
+        # type) at INFO only. Not for the interactive call, where the INFO
+        # lines would land in the user's terminal.
+        "-o", f"LogLevel={'ERROR' if tty else 'INFO'}",
         "-l", peer["user"],
         "--", peer["host"],
         remote_command,
@@ -438,8 +540,15 @@ def remote_mark(args, run=subprocess.run, now=None):
     rc = cli._returncode(result)
     diag.info("peers", "remote_mark", key=key, action=args.action, rc=rc)
     if rc != 0:
+        from . import peer_sync
+        stderr = cli._stderr_text(result)
+        message, kind = peer_sync._friendly_error(stderr)
+        if kind == "kex":
+            _report("remote_mark", f"marking on {peer['name']} failed: {message}", key=key,
+                    outcome=kind)
+            return 1
         _report("remote_mark", f"{peer['name']} refused the mark: "
-                f"{diag.tail_text(cli._stderr_text(result), 200) or 'ssh failed'}", key=key)
+                f"{diag.tail_text(peer_sync.last_line(stderr), 200) or 'ssh failed'}", key=key)
         return 1
     return 0
 

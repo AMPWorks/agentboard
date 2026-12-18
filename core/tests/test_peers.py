@@ -9,6 +9,7 @@ import base64
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -28,6 +29,23 @@ class AgentBoardTestCase(_BaseTestCase):
     # default data directory has one (the ssh known_hosts split went unseen
     # while the tests used paths without one).
     home_with_space = True
+
+    def setUp(self):
+        super().setUp()
+        # The same result on every Mac: no test asks the real ssh or sshd
+        # what it can do, reads /etc/ssh or scans port 22 unless it says so.
+        peers._pq_capable_cache.clear()
+        peers._pq_warned.clear()
+        self.patch(peers, "pq_capable", lambda run=None: False)
+        self.patch(peers, "inbound_capable", lambda run=None: False)
+        self.patch(peers, "PQ_HOST_KEY_PATH", self.tmp_path / "no pq host key.pub")
+        self.patch(peers, "_pq_host_key_served", lambda key, run=None, connect=None: "ok")
+
+    def patch(self, target, name, value):
+        patcher = mock.patch.object(target, name, value)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
 
 PEER_ID = "11111111-2222-4333-8444-555555555555"
 OTHER_ID = "66666666-7777-4888-9999-aaaaaaaaaaaa"
@@ -714,7 +732,7 @@ class SyncTests(AgentBoardTestCase):
         env.update(HOME=str(other_home), AGENTBOARD_HOME=str(other_ab), SSH_ORIGINAL_COMMAND="serve")
 
         def spawner(peer, argv):
-            return subprocess.Popen([str(SHIM), "peer-gate", self.local["id"]], env=env,
+            return subprocess.Popen(cli_argv(self, "peer-gate", self.local["id"]), env=env,
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                     stderr=subprocess.PIPE)
 
@@ -916,6 +934,9 @@ class DisplayNameTests(AgentBoardTestCase):
             peer_cli._remote_target(PEER_ID, "claude", "r1")
 
 
+BANNER = "***********\n  Authorized use only\n\n  All activity is logged\n***********\n"
+
+
 class RemoteActionTests(AgentBoardTestCase):
     def setUp(self):
         super().setUp()
@@ -1008,6 +1029,32 @@ class RemoteActionTests(AgentBoardTestCase):
         self.assertIn(f'UserKnownHostsFile="{peers.known_hosts_path()}"', argv)
         self.assertEqual(argv[argv.index("--") + 1], "mini.local")
         self.assertEqual(seen.get("timeout"), self.peer_cli.REMOTE_CALL_TIMEOUT_SECS)
+
+    def _failed_mark(self, stderr, rc):
+        import io
+        self.write_cache("tmux")
+        err = io.StringIO()
+        with mock.patch("sys.stderr", err):
+            code = self.cli.cmd_mark(
+                self.args(action="done", hours=None, note=None),
+                run=lambda argv, **kw: subprocess.CompletedProcess(argv, rc, "", stderr))
+        return code, err.getvalue()
+
+    def test_mark_names_a_failed_key_exchange(self):
+        code, text = self._failed_mark(
+            "Unable to negotiate with 192.0.2.1 port 22: no matching key exchange method found. "
+            "Their offer: curve25519-sha256", 255)
+        self.assertNotEqual(code, 0)
+        self.assertIn("Mini", text)
+        self.assertIn("post-quantum key exchange", text)
+        self.assertNotIn("refused the mark", text)
+        self.assertNotIn("Unable to negotiate", text)
+
+    def test_mark_shows_a_gate_refusal_without_the_server_banner(self):
+        refusal = "agentboard: refused: unknown session\n"
+        plain = self._failed_mark(refusal, 2)
+        self.assertEqual(plain, (1, f"Mini refused the mark: {refusal}"))
+        self.assertEqual(self._failed_mark(BANNER + refusal, 2), plain)
 
     def test_mark_hours_are_formatted_as_the_gate_checks(self):
         self.write_cache("tmux")
@@ -1270,6 +1317,33 @@ class ClickOrderTests(AgentBoardTestCase):
 SHIM = Path(__file__).resolve().parents[1] / "bin" / "agentboard"
 
 
+_CLI_DRIVER = '''
+import sys
+from pathlib import Path
+core, tmp = sys.argv[1:3]
+sys.path.insert(0, core)
+from agentboard import cli, peers
+peers.pq_capable = lambda run=None: False
+peers.inbound_capable = lambda run=None: False
+peers._pq_host_key_served = lambda key, run=None, connect=None: "ok"
+peers.PQ_HOST_KEY_PATH = Path(tmp) / "no pq host key.pub"
+old, peers.HOST_KEY_PATH = peers.HOST_KEY_PATH, Path(tmp) / "no host key.pub"
+for fn in vars(peers).values():
+    if getattr(fn, "__defaults__", None):
+        fn.__defaults__ = tuple(peers.HOST_KEY_PATH if d is old else d for d in fn.__defaults__)
+sys.exit(cli.main(sys.argv[3:]))
+'''
+
+
+def cli_argv(test, *args) -> list:
+    """The CLI in a child process that can't see this Mac's ssh: the test's
+    patches don't reach a child, and the shipped code has no switch for it
+    (what ssh can do and the host keys decide who is trusted)."""
+    driver = test.tmp_path / "cli_driver.py"
+    driver.write_text(_CLI_DRIVER)
+    return [sys.executable, str(driver), str(SHIM.parents[1]), str(test.tmp_path), *args]
+
+
 def stub_env(test) -> dict:
     bindir = test.tmp_path / "stub-bin"
     bindir.mkdir(exist_ok=True)
@@ -1286,8 +1360,20 @@ def stub_env(test) -> dict:
 
 class PeersCliTests(AgentBoardTestCase):
     def run_shim(self, *args, env=None):
-        return subprocess.run([str(SHIM), *args], env=env or stub_env(self),
+        return subprocess.run(cli_argv(self, *args), env=env or stub_env(self),
                               capture_output=True, text=True, timeout=60)
+
+    def test_the_shim_runs_a_peers_command(self):
+        result = subprocess.run([str(SHIM), "peers", "set-self", "--name", "Laptop"],
+                                env=stub_env(self), capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["machine"]["name"], "Laptop")
+
+    def test_the_driver_shows_no_capability_and_makes_no_pq_key(self):
+        listing = json.loads(self.run_shim("peers", "list", "--json").stdout)
+        self.assertIs(listing["pq"]["capable"], False)
+        self.assertEqual(listing["pq"]["key"], False)
+        self.assertFalse(peers.pq_key_path().exists())
 
     def test_add_list_set_remove_through_the_shim(self):
         result = self.run_shim("peers", "add", "--code", make_code(), "--dry-run")
@@ -1795,6 +1881,139 @@ class SecurityReviewTests(AgentBoardTestCase):
                                                "attach-session", "-t", "$1"])])
 
 
+def require_pq_kex(test):
+    """Skip unless /usr/bin/ssh has the key exchange ssh_argv pins."""
+    if not os.access("/usr/bin/ssh", os.X_OK):
+        test.skipTest("no /usr/bin/ssh")
+    result = subprocess.run(["/usr/bin/ssh", "-Q", "kex"], capture_output=True, text=True, timeout=10)
+    if peers.PQ_KEX not in result.stdout.split():
+        test.skipTest(f"/usr/bin/ssh has no {peers.PQ_KEX}")
+
+
+class LoopbackSshd:
+    """A throwaway sshd on a free loopback port, with its own host keys and
+    an AuthorizedKeysFile inside the test's temp HOME. The forced command is
+    a stub gate in a folder with a space. Skips the test when sshd can't run
+    here, and stops the server afterwards."""
+
+    def __init__(self, test, host_key_types=("ed25519",), config=""):
+        require_pq_kex(test)
+        self.test, self.config = test, config
+        if not os.access("/usr/sbin/sshd", os.X_OK):
+            test.skipTest("no sshd")
+        self.work = test.tmp_path / "sshd work"
+        self.work.mkdir(exist_ok=True)
+        self.log = self.work / "log"
+        self.host_keys = {kind: self.keygen(f"host key {kind}", kind) for kind in host_key_types}
+        self.stub = self.work / "gate bin" / "agentboard"
+        self.stub.parent.mkdir(exist_ok=True)
+        # With --help it answers as a gate that knows the `pq` word.
+        self.stub.write_text('#!/bin/sh\n'
+                             'case "$*" in *--help) echo "peer-gate [-h] peer_id [{pq}]"; exit 0;; esac\n'
+                             'echo "gate-ok $* $SSH_ORIGINAL_COMMAND home=$HOME"\n')
+        self.stub.chmod(0o755)
+        self.port = None
+
+    def keygen(self, name, kind):
+        """Path of a new private key."""
+        path = self.work / name
+        subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", kind, "-N", "", "-f", str(path)],
+                       check=True, timeout=20)
+        return path
+
+    @staticmethod
+    def public(path) -> str:
+        return " ".join(Path(f"{path}.pub").read_text().split()[:2])
+
+    def pair(self):
+        """Pair with this server by a v1 code. This Mac's own key stands in
+        for the peer's: it is authorized under the peer's id."""
+        peers.ensure_machine(run=no_scutil)
+        peers.add_peer(make_code(key=peers.ensure_keypair(), host="127.0.0.1", user=_login(),
+                                 host_key=self.public(self.host_keys["ed25519"])),
+                       bin_path=str(self.stub), allow_open=False)
+
+    def start(self):
+        import socket
+        import time
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            self.port = probe.getsockname()[1]
+        config = self.work / "sshd_config"
+        keys = "".join(f'HostKey "{path}"\n' for path in self.host_keys.values())
+        config.write_text(
+            f"{self.config}\nPort {self.port}\nListenAddress 127.0.0.1\n{keys}"
+            f"AuthorizedKeysFile \"{peers.authorized_keys_path()}\"\nPidFile none\n"
+            "UsePAM no\nStrictModes no\nPasswordAuthentication no\nLogLevel VERBOSE\n"
+            "KbdInteractiveAuthentication no\nPermitUserEnvironment no\n"
+            # The session gets the temp HOME, so the login shell reads the
+            # fake home's (absent) startup files, never the developer's.
+            f"SetEnv \"HOME={self.test.fake_home}\" \"ZDOTDIR={self.test.fake_home}\"\n")
+        server = subprocess.Popen(["/usr/sbin/sshd", "-f", str(config), "-D", "-E", str(self.log)],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.test.addCleanup(lambda: (server.poll() is None and server.kill(), server.wait()))
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if server.poll() is not None:
+                self.test.skipTest("sshd would not start here")
+            try:
+                socket.create_connection(("127.0.0.1", self.port), timeout=0.2).close()
+                return
+            except OSError:
+                time.sleep(0.05)
+        self.test.skipTest("sshd did not listen")
+
+    def call(self, command="serve", peer=None, **kwargs):
+        """One ssh call with peer_cli.ssh_argv's own argv."""
+        from agentboard import peer_cli
+        peer = peer or peers.find_peer(peers.load_config(), PEER_ID)
+        argv = peer_cli.ssh_argv(peer, command, **kwargs)
+        argv[1:1] = ["-p", str(self.port)]
+        return subprocess.run(argv, capture_output=True, text=True, timeout=20,
+                              env={"HOME": str(self.test.fake_home), "PATH": "/usr/bin:/bin"})
+
+    def accepted(self) -> list:
+        """The key-type word of each login in the sshd log."""
+        import re
+        return re.findall(r"Accepted publickey for .* ssh2: (\S+) SHA256:", self.log.read_text())
+
+
+class KexPinTests(AgentBoardTestCase):
+    """Every call uses the post-quantum key exchange or fails with a message
+    that says so."""
+
+    def test_one_exact_key_exchange_and_the_log_level_per_tty(self):
+        from agentboard import peer_cli
+        fake_ssh_files()
+        for tty, level in ((False, "INFO"), (True, "ERROR")):
+            argv = peer_cli.ssh_argv({"id": PEER_ID, "user": "someone", "host": "mini.local"},
+                                     "serve", tty=tty)
+            options = [argv[i + 1] for i, a in enumerate(argv) if a == "-o"]
+            self.assertEqual([o for o in options if o.startswith("KexAlgorithms")],
+                             ["KexAlgorithms=mlkem768x25519-sha256"])
+            self.assertEqual([o for o in options if o.startswith("LogLevel")], [f"LogLevel={level}"])
+
+    def test_a_stock_sshd_negotiates_it_and_stderr_stays_empty(self):
+        stock = "/etc/ssh/crypto.conf"
+        sshd = LoopbackSshd(self, config=f"Include {stock}" if os.path.exists(stock) else "")
+        sshd.pair()
+        sshd.start()
+        result = sshd.call()
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertTrue(result.stdout.startswith("gate-ok "))
+
+    def test_a_classical_only_sshd_is_refused_and_named(self):
+        from agentboard import peer_sync
+        sshd = LoopbackSshd(self, config="KexAlgorithms curve25519-sha256")
+        sshd.pair()
+        sshd.start()
+        result = sshd.call()
+        self.assertEqual(result.returncode, 255)
+        message, kind = peer_sync._friendly_error(result.stderr)
+        self.assertEqual(kind, "kex")
+        self.assertIn("post-quantum key exchange", message)
+
+
 class SshPathTests(AgentBoardTestCase):
     """ssh_argv with the data directory's space in it, as on a default install
     (~/Library/Application Support/AgentBoard), checked by ssh itself."""
@@ -1809,8 +2028,7 @@ class SshPathTests(AgentBoardTestCase):
 
     def ssh_g(self, argv):
         """ssh -G: the effective options for argv, no connection made."""
-        if not os.access("/usr/bin/ssh", os.X_OK):
-            self.skipTest("no /usr/bin/ssh")
+        require_pq_kex(self)
         argv = list(argv)
         argv.insert(1, "-G")
         result = subprocess.run(argv[:-1], capture_output=True, text=True, timeout=10,
@@ -1877,60 +2095,11 @@ class SshPathTests(AgentBoardTestCase):
         self.assertEqual(ran, [])
 
     def test_a_real_loopback_sshd_accepts_the_pinned_key_under_a_spaced_path(self):
-        """A throwaway sshd on a free loopback port, with its own host key and
-        an AuthorizedKeysFile inside the temp HOME; skipped when sshd can't
-        run here. The forced command is a stub gate in a folder with a space."""
-        import socket
-        import time
-        sshd = "/usr/sbin/sshd"
-        if not (os.access(sshd, os.X_OK) and os.access("/usr/bin/ssh", os.X_OK)):
-            self.skipTest("no sshd/ssh")
-        work = self.tmp_path / "sshd work"
-        work.mkdir()
-        host_key = work / "host key"
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(host_key)],
-                       check=True, timeout=20)
-        stub = work / "gate bin" / "agentboard"
-        stub.parent.mkdir()
-        stub.write_text('#!/bin/sh\necho "gate-ok $1 $2 $SSH_ORIGINAL_COMMAND home=$HOME"\n')
-        stub.chmod(0o755)
-        peers.ensure_machine(run=no_scutil)
-        host_pub = " ".join(host_key.with_suffix(".pub").read_text().split()[:2])
-        peers.add_peer(make_code(host_key=host_pub, host="127.0.0.1", user=_login()),
-                       bin_path=str(stub))
-        # This Mac's key stands in for the peer's: authorize it under the peer's id.
-        peers.authorize(PEER_ID, peers.ensure_keypair(), False, bin_path=str(stub))
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
-        config = work / "sshd_config"
-        config.write_text(
-            f"Port {port}\nListenAddress 127.0.0.1\nHostKey \"{host_key}\"\n"
-            f"AuthorizedKeysFile \"{peers.authorized_keys_path()}\"\nPidFile \"{work / 'pid'}\"\n"
-            "UsePAM no\nStrictModes no\nPasswordAuthentication no\n"
-            "KbdInteractiveAuthentication no\nPermitUserEnvironment no\n"
-            # The session gets the temp HOME, so the login shell reads the
-            # fake home's (absent) startup files, never the developer's.
-            f"SetEnv \"HOME={self.fake_home}\" \"ZDOTDIR={self.fake_home}\"\n")
-        server = subprocess.Popen([sshd, "-f", str(config), "-D", "-e"],
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        self.addCleanup(lambda: (server.poll() is None and server.kill(), server.wait()))
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            if server.poll() is not None:
-                self.skipTest("sshd would not start here")
-            try:
-                socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
-                break
-            except OSError:
-                time.sleep(0.05)
-        else:
-            self.skipTest("sshd did not listen")
-        peer = peers.find_peer(peers.load_config(), PEER_ID)
-        argv = self.peer_cli.ssh_argv(peer, "serve")
-        argv[1:1] = ["-p", str(port)]
-        result = subprocess.run(argv, capture_output=True, text=True, timeout=20,
-                                env={"HOME": str(self.fake_home), "PATH": "/usr/bin:/bin"})
+        """The forced command is a stub gate in a folder with a space."""
+        sshd = LoopbackSshd(self)
+        sshd.pair()
+        sshd.start()
+        result = sshd.call()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, f"gate-ok peer-gate {PEER_ID} serve home={self.fake_home}\n")
 
@@ -2339,7 +2508,7 @@ class RecordingRun:
 
     def __call__(self, argv, **kwargs):
         self.calls.append(list(argv))
-        if argv[0] == "ssh-keygen":
+        if os.path.basename(argv[0]) == "ssh-keygen":
             return subprocess.run(argv, **kwargs)
         if argv[0].endswith("ifconfig"):
             return subprocess.CompletedProcess(argv, 0, self.ifconfig, "")
@@ -2348,7 +2517,8 @@ class RecordingRun:
         return subprocess.CompletedProcess(argv, 0, self.probe, "")
 
     def detection(self):
-        return [c for c in self.calls if c[0] not in ("ssh-keygen",) and not c[0].endswith("scutil")]
+        return [c for c in self.calls if os.path.basename(c[0])
+                not in ("ssh", "ssh-keygen", "ssh-keyscan", "scutil")]
 
 
 TUNNEL_IFCONFIG = ("utun3: flags=8051<UP> mtu 1400\n\tinet 10.8.0.2 --> 10.8.0.1 netmask 0xffffff00\n"
@@ -2417,7 +2587,7 @@ class AdvertisedAddressTests(AgentBoardTestCase):
         self.assertEqual(parsed["host"], "mini.local")
 
     def test_cli_set_self_address_list_and_dry_run(self):
-        run = lambda *args: subprocess.run([str(SHIM), *args], env=stub_env(self),
+        run = lambda *args: subprocess.run(cli_argv(self, *args), env=stub_env(self),
                                            capture_output=True, text=True, timeout=60)
         self.assertEqual(run("peers", "add", "--code", make_code()).returncode, 0)
         peers.set_peer(PEER_ID, host="mini.vpn")
@@ -2471,6 +2641,9 @@ class ErrorKindTests(AgentBoardTestCase):
             "Connection timed out": "unreachable",
             "No route to host": "unreachable",
             "refused:": "refused",
+            "no matching key exchange method found": "kex",
+            "Bad SSH2 KexAlgorithms": "kex",
+            "no matching host key type found": "host_key",
         }
         self.assertEqual({needle: kind for needle, _m, kind in peer_sync._SSH_ERRORS}, expected)
         for needle, kind in expected.items():
@@ -2481,6 +2654,17 @@ class ErrorKindTests(AgentBoardTestCase):
                          ("its address can't be found; change the address", "address"))
         self.assertEqual(peer_sync._friendly_error("something else"), ("something else", None))
         self.assertEqual(peer_sync._friendly_error(""), ("the connection closed", None))
+
+    def test_a_server_banner_never_hides_the_error(self):
+        """At LogLevel=INFO the other Mac's sshd Banner comes first."""
+        from agentboard import peer_sync
+        self.assertEqual(peer_sync._friendly_error(
+            BANNER + "Connection to 127.0.0.1 closed by remote host.\n"),
+            ("Connection to 127.0.0.1 closed by remote host.", None))
+        _message, kind = peer_sync._friendly_error(
+            BANNER + "Unable to negotiate with 192.0.2.1 port 22: no matching key exchange method "
+            "found. Their offer: curve25519-sha256\n")
+        self.assertEqual(kind, "kex")
 
 
 class AddressSyncTests(AgentBoardTestCase):
@@ -2574,3 +2758,1870 @@ class AddressSyncTests(AgentBoardTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# -- post-quantum keys ------------------------------------------------------------
+
+def pq_key(seed: int, kind=None, body=1344) -> str:
+    """A well-formed ssh-mldsa44-ed25519 public key (or one off by `kind` or
+    `body`), built here so no test needs an OpenSSH that has the type."""
+    import struct
+    name = (kind or peers.PQ_KEY_TYPE).encode()
+    blob = struct.pack(">I", len(name)) + name + struct.pack(">I", body) + bytes([seed]) * body
+    return f"{peers.PQ_KEY_TYPE} {base64.b64encode(blob).decode()}"
+
+
+GATE = "/x/agentboard"
+V1_FINGERPRINT = "9460-82B0-8DFF-E248-8018-9099"
+
+
+def done(argv, rc=0, out="", err=""):
+    return subprocess.CompletedProcess(argv, rc, out, err)
+
+
+class PqCase(AgentBoardTestCase):
+    """A Mac whose ssh and sshd have the key type, and whose gate takes the
+    `pq` word; both can be turned off."""
+
+    def setUp(self):
+        super().setUp()
+        self.can(True)
+        self.patch(peers, "gate_takes_pq", lambda argv, run=None: True)
+        self.local = peers.ensure_machine(run=no_scutil)
+
+    def can(self, capable, inbound="same"):
+        self.patch(peers, "pq_capable", lambda run=None: capable)
+        self.patch(peers, "inbound_capable",
+                   lambda run=None: capable if inbound == "same" else inbound)
+
+    @property
+    def ak(self) -> Path:
+        return self.fake_home / ".ssh" / "authorized_keys"
+
+    def files(self):
+        """The bytes of the three files that decide who is trusted."""
+        return tuple(p.read_bytes() if p.exists() else None
+                     for p in (peers.config_file(), self.ak, peers.known_hosts_path()))
+
+    def entry(self, peer_id=PEER_ID):
+        return peers.find_peer(peers.load_config(), peer_id)
+
+    def edit(self, peer_id=PEER_ID, **fields):
+        def mutate(data):
+            for p in data["peers"]:
+                if p["id"] == peer_id:
+                    p.update(fields)
+                    for name in [k for k, v in fields.items() if v is None]:
+                        del p[name]
+        peers.update_config(mutate)
+
+    def add(self, **overrides):
+        return peers.add_peer(make_code(**overrides), bin_path=GATE)
+
+    def add_v2(self, **overrides):
+        return self.add(**{"v": 2, "pq_key": pq_key(1), "pq_host_key": pq_key(2), **overrides})
+
+    def add_other(self, **overrides):
+        return self.add(**{"id": OTHER_ID, "name": "Studio", "key": fake_key(5),
+                           "host_key": fake_key(6), **overrides})
+
+    def lines(self, peer_id=PEER_ID):
+        """[(key, `pq` word)] authorized for a Mac."""
+        return peers.marked_keys(peer_id)
+
+    def log(self) -> str:
+        path = self.agentboard_home / "agentboard.log"
+        return path.read_text() if path.exists() else ""
+
+
+class PqKeyTests(PqCase):
+    """Capability, key creation, validation, codes, which keys count, argv."""
+
+    def setUp(self):
+        self.real = {name: getattr(peers, name) for name in
+                     ("pq_capable", "inbound_capable", "gate_takes_pq", "_pq_host_key_served")}
+        super().setUp()
+
+    # capability
+    def test_capability_needs_the_exact_name_and_an_answer(self):
+        probe = self.real["pq_capable"]
+        answer = lambda out, rc=0: lambda argv, **kw: done(argv, rc, out)
+        self.assertIs(probe(answer("ssh-ed25519\nssh-mldsa44-ed25519\n")), True)
+        self.assertIs(probe(answer("ssh-ed25519\nssh-mldsa44-ed25519@openssh.com\n")), False)
+
+        def timeout(argv, **kw):
+            raise subprocess.TimeoutExpired(argv, 5)
+
+        for run in (answer(""), answer("ssh-mldsa44-ed25519\n", rc=1), timeout):
+            self.assertIsNone(probe(run))
+        self.assertEqual(peers._pq_capable_cache, {})
+
+    def test_inbound_capability_follows_sshds_own_settings(self):
+        inbound = self.real["inbound_capable"]
+        sshd = lambda out, rc=0: lambda argv, **kw: done(argv, rc, out)
+        self.assertIs(inbound(sshd("pubkeyacceptedalgorithms ssh-ed25519,ssh-mldsa44-ed25519\n")), True)
+        self.assertIs(inbound(sshd("PubkeyAcceptedAlgorithms ssh-ed25519,ssh-mldsa44-ed25519-cert\n")), False)
+        self.assertIs(inbound(sshd("", rc=1)), True)
+        self.assertIn("sshd_config_unread", self.log())
+        for value in (False, None):
+            self.can(value)
+            self.assertIs(inbound(sshd("pubkeyacceptedalgorithms ssh-mldsa44-ed25519\n")), value)
+
+    def test_the_gate_probe_asks_for_help_and_never_logs_in(self):
+        probe, seen = self.real["gate_takes_pq"], []
+
+        def run(argv, **kw):
+            seen.append(argv)
+            return done(argv, 0, "usage: agentboard peer-gate [-h] peer_id [{pq}]")
+
+        self.assertTrue(probe(["/a b/agentboard", "peer-gate", PEER_ID, "pq"], run))
+        self.assertEqual(seen, [["/a b/agentboard", "peer-gate", "--help"]])
+        self.assertFalse(probe([GATE, "peer-gate"], lambda a, **k: done(a, 0, "peer-gate [-h] peer_id")))
+        self.assertFalse(probe([GATE, "peer-gate"], lambda a, **k: done(a, 2, "[{pq}]")))
+        self.assertFalse(probe([GATE, "peer-gate"], mock.Mock(side_effect=OSError)))
+
+    def test_the_real_shim_says_it_takes_the_word(self):
+        env = stub_env(self)
+        run = lambda argv, **kw: subprocess.run(argv, **{**kw, "env": env, "timeout": 60})
+        self.assertTrue(self.real["gate_takes_pq"]([str(SHIM), "peer-gate"], run))
+
+    # validation
+    def test_only_a_whole_key_of_the_final_type_is_valid(self):
+        good = pq_key(1)
+        self.assertEqual(len(good.split()[1]), 1828)
+        self.assertTrue(peers.valid_pq_key(good))
+        self.assertFalse(peers.valid_key(good))
+        experimental = peers.PQ_EXPERIMENTAL_TYPE
+        word, b64 = good.split()
+        for bad in (None, 5, "", fake_key(1), good + "\n", f"{good} comment", f"{word}  {b64}",
+                    f"{experimental} {b64}", pq_key(1, kind=experimental),
+                    pq_key(1, kind="ssh-mldsa44-ed25518"), pq_key(1, body=1343), pq_key(1, body=1347),
+                    f"{word} {b64[:-1]}=", f"{word} {b64[:-1]}*", f"{word} " + "A" * 1828,
+                    "x" * 2 ** 20):
+            with self.subTest(bad=str(bad)[:60]):
+                self.assertFalse(peers.valid_pq_key(bad))
+
+    def test_the_fingerprint_is_ssh_keygens(self):
+        self.assertIsNone(peers.key_fingerprint("nonsense"))
+        path = self.tmp_path / "k.pub"
+        path.write_text(fake_key(1) + "\n")
+        shown = subprocess.run(["/usr/bin/ssh-keygen", "-l", "-f", str(path)], capture_output=True, text=True)
+        self.assertEqual(peers.key_fingerprint(fake_key(1)), shown.stdout.split()[1])
+
+    # codes
+    def _host_key_file(self):
+        path = self.tmp_path / "host.pub"
+        path.write_text(fake_key(9) + " root@mac\n")
+        return path
+
+    def _build(self, **own):
+        base = {"capable": True, "key": None, "host_key": None, "host_key_state": "missing"}
+        with mock.patch.object(peers, "ensure_keypair", return_value=fake_key(1)), \
+                mock.patch.object(peers, "ensure_pq_keypair"), \
+                mock.patch.object(peers, "login_name", return_value="someone"):
+            return peers.build_code(run=no_scutil, host_key_path=self._host_key_file(),
+                                    address="mini.local", own={**base, **own})
+
+    def test_without_pq_keys_the_code_is_version_1_byte_for_byte(self):
+        peers._atomic_write(self.agentboard_home / "machine.json",
+                            json.dumps({"id": PEER_ID, "name": "Mini"}).encode())
+        built = self._build(capable=False)
+        raw = (b'{"host":"mini.local","host_key":"%s","id":"%s","key":"%s","name":"Mini",'
+               b'"user":"someone","v":1}' % (fake_key(9).encode(), PEER_ID.encode(), fake_key(1).encode()))
+        self.assertEqual(built["code"],
+                         "agentboard-pair:" + base64.urlsafe_b64encode(raw).decode().rstrip("="))
+        # A value from before post-quantum keys: an older Mac shows the same one.
+        self.assertEqual(peers.fingerprint({
+            "v": 1, "id": PEER_ID, "name": "Mini", "user": "someone", "host": "mini.local",
+            "key": fake_key(1), "host_key": fake_key(9)}), built["fingerprint"])
+        self.assertEqual(built["fingerprint"], V1_FINGERPRINT)
+
+    def test_version_2_round_trips_with_one_key_or_both(self):
+        for own in ({"key": pq_key(1)}, {"host_key": pq_key(2), "host_key_state": "ok"},
+                    {"key": pq_key(1), "host_key": pq_key(2), "host_key_state": "ok"}):
+            with self.subTest(own=sorted(own)):
+                built = self._build(**own)
+                self.assertLess(len(built["code"]), peers.MAX_CODE_CHARS)
+                parsed = peers.parse_code(built["code"])
+                self.assertEqual(parsed["pq_public_key"], own.get("key"))
+                self.assertEqual(parsed["pq_host_key"], own.get("host_key"))
+                self.assertEqual(parsed["fingerprint"], built["fingerprint"])
+
+    def test_no_code_leaves_out_a_key_it_could_not_check(self):
+        with self.assertRaisesRegex(peers.PeerError, "ssh host key; try again"):
+            self._build(key=pq_key(1), host_key_state="unknown")
+        with mock.patch.object(peers, "own_pq_key", return_value=pq_key(1)), \
+                self.assertRaisesRegex(peers.PeerError, "check this Mac's OpenSSH"):
+            self._build(capable=None)
+
+    def test_codes_with_the_wrong_fields_are_refused(self):
+        both = {"pq_key": pq_key(1), "pq_host_key": pq_key(2)}
+        self.assertEqual(peers.parse_code(make_code(v=2, **both))["pq_public_key"], pq_key(1))
+        for bad in (dict(v=2), dict(pq_key=pq_key(1)), dict(v=2, extra="x", **both), dict(v=3, **both),
+                    dict(v=True), dict(v=2, pq_key=fake_key(1)), dict(v=2, pq_host_key=pq_key(1) + "\n"),
+                    dict(v=2, name="x" * 9000, **both)):
+            with self.subTest(bad=sorted(bad)), self.assertRaises(peers.PeerError):
+                peers.parse_code(make_code(**bad))
+
+    def test_the_v2_fingerprint_covers_both_new_keys(self):
+        shown = {peers.parse_code(make_code(v=2, pq_key=pq_key(a), pq_host_key=pq_key(b)))["fingerprint"]
+                 for a, b in ((1, 2), (3, 2), (1, 3))}
+        shown.add(peers.parse_code(make_code(v=2, pq_key=pq_key(1)))["fingerprint"])
+        shown.add(peers.parse_code(make_code())["fingerprint"])
+        self.assertEqual(len(shown), 5)
+
+    # this Mac's own key
+    def _keygen(self, seeds, calls=None):
+        """ssh-keygen: each new pair takes the next of `seeds`. A private
+        file holds its public key, which is what `-y` prints."""
+        import itertools
+        seeds = iter(seeds) if not isinstance(seeds, int) else itertools.repeat(seeds)
+
+        def run(argv, **kw):
+            if calls is not None:
+                calls.append(argv)
+            path = Path(argv[-1])
+            if "-y" in argv:
+                text = path.read_text()
+                return done(argv, 0, text) if peers.valid_pq_key(text) else done(argv, 255)
+            if "mldsa44-ed25519" not in argv:
+                return no_scutil(argv, **kw)
+            key = pq_key(next(seeds))
+            path.write_text(key)
+            Path(f"{path}.pub").write_text(key + " agentboard\n")
+            return done(argv)
+        return run
+
+    def _pair(self):
+        path = peers.pq_key_path()
+        return path.read_bytes(), path.with_suffix(".pub").read_bytes()
+
+    def test_the_key_is_made_once_with_safe_modes(self):
+        self.assertEqual(peers.ensure_pq_keypair(run=self._keygen([1])), pq_key(1))
+        before, calls = self._pair(), []
+        for path in (peers.pq_key_path(), peers.pq_key_path().with_suffix(".pub")):
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(sorted(p.name for p in peers.keys_dir().iterdir()),
+                         ["id_mldsa44_ed25519", "id_mldsa44_ed25519.pub"])
+        peers._verified_pq_pairs.clear()  # as in another process
+        self.assertEqual(peers.ensure_pq_keypair(run=self._keygen([2], calls)), pq_key(1))
+        self.assertEqual(self._pair(), before)
+        self.assertTrue(all("-y" in argv for argv in calls))
+
+    def test_no_key_without_the_capability_or_when_keygen_fails(self):
+        self.assertIsNone(peers.ensure_pq_keypair(run=lambda argv, **kw: done(argv, 1)))
+        self.assertIn("pq_key_failed", self.log())
+        self.assertFalse(peers.pq_key_path().exists())
+        for value in (False, None):
+            self.can(value)
+            self.assertIsNone(peers.ensure_pq_keypair(run=mock.Mock(side_effect=AssertionError)))
+
+    def test_an_experimental_pair_is_replaced(self):
+        private = peers.pq_key_path()
+        private.parent.mkdir(parents=True)
+        private.write_text("old private")
+        private.with_suffix(".pub").write_text(
+            f"{peers.PQ_EXPERIMENTAL_TYPE} {pq_key(7, kind=peers.PQ_EXPERIMENTAL_TYPE).split()[1]}\n")
+        self.assertIsNone(peers.own_pq_key())
+        self.assertEqual(peers.ensure_pq_keypair(run=self._keygen([1])), pq_key(1))
+
+    def test_a_public_file_of_another_private_key_is_repaired_not_published(self):
+        peers.ensure_pq_keypair(run=self._keygen([1]))
+        private = self._pair()[0]
+        peers.pq_key_path().with_suffix(".pub").write_text(pq_key(9) + "\n")
+        self.assertEqual(peers.ensure_pq_keypair(run=self._keygen([2])), pq_key(1))
+        self.assertEqual(peers.own_pq_key(), pq_key(1))
+        self.assertEqual(self._pair()[0], private)
+        self.assertIn("pq_key_repaired", self.log())
+        # A missing .pub too, and a check that gave no answer replaces nothing.
+        peers.pq_key_path().with_suffix(".pub").unlink()
+        self.assertIsNone(peers.ensure_pq_keypair(run=mock.Mock(side_effect=OSError)))
+        self.assertEqual(peers.ensure_pq_keypair(run=self._keygen([2])), pq_key(1))
+
+    def test_two_creators_end_with_one_matching_pair(self):
+        import threading
+        keygen, keys = self._keygen(range(1, 9)), []
+        threads = [threading.Thread(target=lambda: keys.append(peers.ensure_pq_keypair(run=keygen)))
+                   for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+        self.assertEqual(len(keys), 4)
+        self.assertEqual(len(set(keys)), 1)
+        self.assertEqual(peers.own_pq_key(), keys[0])
+        self.assertEqual(peers.pq_key_path().read_text(), keys[0])
+
+    # this Mac's host key
+    def test_host_key_states(self):
+        path = self.tmp_path / "pq host.pub"
+        self.assertEqual(peers.read_pq_host_key(path), (None, "missing"))
+        path.write_text(f"{peers.PQ_EXPERIMENTAL_TYPE} AAAA root@mac\n")
+        self.assertEqual(peers.read_pq_host_key(path), (None, "experimental"))
+        path.write_text("ssh-mldsa44-ed25519 AAAA\n")
+        self.assertEqual(peers.read_pq_host_key(path), (None, "invalid"))
+        path.write_text(pq_key(2) + " root@mac\n")
+        self.assertEqual(peers.read_pq_host_key(path), (pq_key(2), "ok"))
+        for state in ("not_served", "unknown"):
+            self.patch(peers, "_pq_host_key_served", lambda key, run=None, connect=None: state)
+            self.assertEqual(peers.read_pq_host_key(path), (None, state))
+
+    def test_the_served_check_tells_a_partial_scan_from_a_complete_one(self):
+        served = self.real["_pq_host_key_served"]
+        banner, old = "# 127.0.0.1:22 SSH-2.0-OpenSSH_10.6\n", f"127.0.0.1 {fake_key(1)}\n"
+        new = f"127.0.0.1 {pq_key(2)}\n"
+        scans = {
+            (banner + old + banner + new, "", 0): "ok",
+            (banner + new, "write (127.0.0.1): Broken pipe", 0): "ok",
+            (banner + old + banner + f"127.0.0.1 {pq_key(3)}\n", "", 0): "not_served",
+            (banner + old + banner, "", 0): "not_served",
+            (banner + old, "", 0): "unknown",
+            (banner + old, "Connection reset by peer", 0): "unknown",
+            (banner + old + banner, "Connection reset by peer", 0): "unknown",
+            (banner + old + banner, "", 1): "unknown",
+            ("", "write (127.0.0.1): Broken pipe", 1): "unknown",
+        }
+        up = lambda *a, **k: mock.Mock()
+        for (out, err, rc), state in scans.items():
+            with self.subTest(out=out[-40:], err=err, rc=rc):
+                self.assertEqual(served(pq_key(2), lambda a, **k: done(a, rc, out, err), up), state)
+        never = mock.Mock(side_effect=AssertionError)
+        self.assertEqual(served(pq_key(2), never, mock.Mock(side_effect=ConnectionRefusedError)), "ok")
+        self.assertEqual(served(pq_key(2), never, mock.Mock(side_effect=TimeoutError)), "unknown")
+
+    # pairing
+    def test_a_v2_code_authorizes_and_pins_only_the_new_keys(self):
+        self.add()
+        peers.set_peer(PEER_ID, host="mini.vpn", allow_open=False, alias="Studio", bin_path=GATE)
+        others = b"ssh-ed25519 AAAAother me@laptop\r\n# a comment\n"
+        marked = peers.authorized_line(OTHER_ID, fake_key(8), True, GATE).encode()
+        self.ak.write_bytes(others + marked + b"\n" + self.ak.read_bytes() + b"ssh-rsa AAAAB3 x")
+        self.add_v2()
+        data = self.ak.read_bytes()
+        self.assertTrue(data.startswith(others + marked + b"\nssh-rsa AAAAB3 x\n"))
+        self.assertEqual(self.lines(), [(pq_key(1), True)])
+        self.assertIn(f'restrict,command="{GATE} peer-gate {PEER_ID} pq" ssh-mldsa44-ed25519 '.encode(), data)
+        self.assertEqual(peers.known_hosts_path().read_text(), f"agentboard-{PEER_ID} {pq_key(2)}\n")
+        entry = self.entry()
+        self.assertEqual((entry["host"], entry["alias"], entry["allow_open"]), ("mini.vpn", "Studio", False))
+        self.assertEqual((entry["pq_key_source"], entry["pq_host_source"]), ("code", "code"))
+        self.assertFalse(entry["pq_key_pending"] or entry["pq_host_pending"])
+        self.assertIsNotNone(entry["pq_key_at"])
+        peers.set_peer(PEER_ID, allow_open=True, bin_path=GATE)
+        self.assertEqual(self.lines(), [(pq_key(1), True)])
+        self.assertIn(b"restrict,pty,command=", self.ak.read_bytes())
+
+    def test_a_code_without_a_key_takes_it_out_of_the_entry(self):
+        self.add_v2()
+        self.add()
+        self.assertFalse([k for k in peers.load_config()["peers"][0] if k.startswith("pq_")])
+        self.assertEqual(self.lines(), [(fake_key(1), False)])
+        self.assertEqual(peers.known_host_keys(PEER_ID), [fake_key(2)])
+
+    def test_a_new_id_with_the_same_login_key_replaces_the_old_one(self):
+        self.add()
+        before = self.files()
+        with mock.patch.object(peers, "update_config", side_effect=OSError(28, "No space left")), \
+                self.assertRaises(peers.PeerError):
+            self.add_v2(id=OTHER_ID)
+        self.assertEqual(self.files(), before)
+        self.add_v2(id=OTHER_ID)
+        self.assertEqual(self.ak.read_bytes().count(b"agentboard-peer:"), 1)
+        self.assertEqual(self.lines(OTHER_ID), [(pq_key(1), True)])
+        self.assertEqual([p["id"] for p in peers.load_config()["peers"]], [OTHER_ID])
+        # The same for an equal post-quantum key alone.
+        self.add_v2(key=fake_key(7))
+        self.assertEqual([p["id"] for p in peers.load_config()["peers"]], [PEER_ID])
+
+    def test_an_unknown_capability_changes_no_trust(self):
+        self.add_v2()
+        self.add_other(v=2, pq_key=pq_key(5), pq_host_key=pq_key(6))
+        before = self.files()
+        self.can(None)
+        self.assertFalse(peers.reconcile_trust())
+        with self.assertRaisesRegex(peers.PeerError, "try again"):
+            self.add(id="77777777-7777-4777-8777-777777777777", key=fake_key(7))
+        with self.assertRaisesRegex(peers.PeerError, "try again"):
+            peers.set_peer(PEER_ID, allow_open=True, bin_path=GATE)
+        self.assertEqual(self.files(), before)
+        self.assertIn("pq_probe_failed", self.log())
+        kept = [l for l in before[2].splitlines(keepends=True) if OTHER_ID.encode() in l]
+        self.assertEqual(peers.remove_peer(PEER_ID), 1)
+        self.assertEqual(peers.known_hosts_path().read_bytes(), b"".join(kept))
+        self.assertIsNone(self.entry())
+
+    def test_an_older_installed_gate_is_never_given_the_word(self):
+        self.add()
+        before = self.files()
+        self.patch(peers, "gate_takes_pq", lambda argv, run=None: False)
+        with self.assertRaisesRegex(peers.PeerError, "run scripts/install.sh"):
+            self.add_v2()
+        self.assertEqual(self.files(), before)
+
+    # turning "allow opening" off
+    def test_opening_goes_off_whatever_the_checks_say(self):
+        from agentboard import peer_gate
+        no_answer = lambda: self.can(None)
+        old_gate = lambda: self.patch(peers, "gate_takes_pq", lambda argv, run=None: False)
+        for name, fail in (("capability unknown", no_answer), ("gate too old", old_gate)):
+            with self.subTest(name):
+                self.can(True)
+                self.patch(peers, "gate_takes_pq", lambda argv, run=None: True)
+                peers.remove_peer(PEER_ID)
+                self.add()
+                self.edit(pq_public_key=pq_key(1), pq_key_pending=True)
+                self.assertTrue(peers.reconcile_trust())
+                lines, data = self.lines(), self.ak.read_bytes()
+                self.assertEqual(lines, [(fake_key(1), False), (pq_key(1), True)])
+                self.assertTrue(peer_gate.open_allowed(PEER_ID))
+                fail()
+                with self.assertRaises(peers.PeerError):  # on keeps its checks
+                    peers.set_peer(PEER_ID, allow_open=True, bin_path=GATE)
+                self.assertFalse(peers.set_peer(PEER_ID, allow_open=False, bin_path=GATE)["allow_open"])
+                self.assertFalse(self.entry()["allow_open"])
+                self.assertFalse(peer_gate.open_allowed(PEER_ID))
+                self.assertEqual(self.lines(), lines)
+                self.assertEqual(self.ak.read_bytes(), data.replace(b"restrict,pty,", b"restrict,"))
+
+    def test_opening_goes_off_even_when_the_lines_cannot_be_written(self):
+        from agentboard import peer_gate
+        self.add_v2()
+        before = self.ak.read_bytes()
+        with mock.patch.object(peers, "_atomic_write", side_effect=self._deny_authorized_keys(peers._atomic_write)), \
+                self.assertRaisesRegex(peers.PeerError, "opening is off now, but couldn't update"):
+            peers.set_peer(PEER_ID, allow_open=False, bin_path=GATE)
+        self.assertFalse(self.entry()["allow_open"])
+        self.assertFalse(peer_gate.open_allowed(PEER_ID))
+        self.assertEqual(self.ak.read_bytes(), before)
+
+    def _deny_authorized_keys(self, real):
+        def write(path, *args):
+            if Path(path).name == "authorized_keys":
+                raise OSError(13, "Permission denied")
+            return real(path, *args)
+        return write
+
+    def test_only_the_pty_option_goes_and_only_from_that_macs_lines(self):
+        self.add()
+        mark = f"{fake_key(1)} agentboard-peer:{PEER_ID}"
+        own = f"restrict,pty {fake_key(8)} me\n"
+        for options, left in (
+                ('restrict,pty,command="x"', 'restrict,command="x"'),
+                ('from="a,pty,b",PTY,command="say \\"hi, pty\\" x"',
+                 'from="a,pty,b",command="say \\"hi, pty\\" x",no-pty'),
+                ('restrict,command="x"', 'restrict,command="x"'),
+                # sshd permits a terminal by default, so without `restrict` it is refused by name.
+                ('  command="x y",pty', '  command="x y",no-pty'),
+                ('command="x, restrict"', 'command="x, restrict",no-pty'),
+                ('pty', 'no-pty'),
+                ('No-Pty,pty,command="x"', 'No-Pty,command="x"'),
+                # Nothing is added to a line that is no key line to sshd.
+                ('#command="x"', '#command="x"'),
+                ('#', '#'),
+                ('command="x', 'command="x')):
+            with self.subTest(options=options):
+                self.ak.write_text(f"{own}{options} {mark}\n# pty\n")
+                peers.set_peer(PEER_ID, allow_open=False)
+                self.assertEqual(self.ak.read_text(), f"{own}{left} {mark}\n# pty\n")
+        self.ak.write_text(mark)  # no options and no newline
+        for _ in range(2):  # the second time changes nothing
+            peers.set_peer(PEER_ID, allow_open=False)
+            self.assertEqual(self.ak.read_text(), f"no-pty {mark}")
+        self.ak.write_text(own)  # its line was taken out by hand: none is added
+        peers.set_peer(PEER_ID, allow_open=False)
+        self.assertEqual(self.ak.read_text(), own)
+
+    def test_turning_opening_on_again_gives_the_terminal_back(self):
+        self.add()
+        own = f"no-pty {fake_key(8)} me\n"
+        mark = f"{fake_key(1)} agentboard-peer:{PEER_ID}\n"
+        self.ak.write_text(f'{own}command="{GATE} peer-gate {PEER_ID}",pty {mark}')
+        peers.set_peer(PEER_ID, allow_open=False)
+        off = f'{own}command="{GATE} peer-gate {PEER_ID}",no-pty {mark}'
+        self.assertEqual(self.ak.read_text(), off)
+        self.assertTrue(peers.reconcile_trust())  # the line is this Mac's still, and stays so
+        self.assertEqual(self.ak.read_text(), off)
+        peers.set_peer(PEER_ID, allow_open=True, bin_path=GATE)
+        self.assertEqual(self.ak.read_text(),
+                         own + peers.authorized_line(PEER_ID, fake_key(1), True, GATE) + "\n")
+
+    # going back to Ed25519
+    def test_a_confirmed_key_going_back_to_ed25519_is_logged_once_per_change(self):
+        self.add_v2()
+        again = lambda: [l for l in self.log().splitlines() if "pq_ed25519_again" in l]
+        self.can(True, inbound=False)
+        for _ in range(3):
+            self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.lines(), [(fake_key(1), False)])
+        self.assertEqual(len(again()), 1)
+        for part in (PEER_ID, "which=key", "capability=inbound_capable"):
+            self.assertIn(part, again()[0])
+        self.can(False)
+        for _ in range(3):
+            self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(peers.known_host_keys(PEER_ID), [fake_key(2)])
+        self.assertEqual(len(again()), 2)
+        self.assertIn("which=host_key", again()[1])
+        self.assertIn("capability=pq_capable", again()[1])
+        self.can(True)
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.lines(), [(pq_key(1), True)])
+        self.assertEqual(len(again()), 2)
+        self.can(False)
+        self.assertTrue(peers.reconcile_trust())  # a second change: both halves again
+        self.assertEqual(len(again()), 4)
+
+    def test_going_back_is_logged_from_a_hand_made_change_and_not_for_a_pending_key(self):
+        self.add_v2()
+        self.can(False)
+        peers.set_peer(PEER_ID, allow_open=True, bin_path=GATE)
+        self.assertEqual(self.lines(), [(fake_key(1), False)])
+        self.assertEqual(self.log().count("pq_ed25519_again"), 1)
+        self.can(True)
+        self.edit(pq_key_pending=True, pq_host_pending=True)
+        self.assertTrue(peers.reconcile_trust())
+        self.can(False)
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.lines(), [(fake_key(1), False)])
+        self.assertEqual(self.log().count("pq_ed25519_again"), 1)
+
+    def test_one_failed_config_read_changes_no_trust(self):
+        self.add_v2()
+        before, real, calls = self.files(), peers._read_config, []
+
+        def fails_once(home=None):
+            calls.append(1)
+            if len(calls) == 1:
+                raise OSError(5, "I/O error")
+            return real(home)
+
+        with mock.patch.object(peers, "_read_config", fails_once):
+            self.assertFalse(peers.reconcile_trust())
+            self.assertEqual(self.files(), before)
+            self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.files(), before)
+        self.assertIn("reconcile_failed", self.log())
+
+    def test_a_key_stored_during_a_reconcile_waits_for_the_next(self):
+        self.add_v2()
+        before, real, calls = self.files(), peers._read_config, []
+
+        def none_yet(home=None):
+            calls.append(1)
+            return {} if len(calls) == 1 else real(home)
+
+        with mock.patch.object(peers, "_read_config", none_yet):
+            self.assertFalse(peers.reconcile_trust())
+        self.assertEqual(self.files(), before)
+
+    # reconcile_trust
+    def test_an_os_update_moves_both_files_and_a_second_run_changes_nothing(self):
+        self.can(False)
+        self.add_v2()
+        self.assertEqual(self.lines(), [(fake_key(1), False)])
+        self.assertEqual(peers.known_host_keys(PEER_ID), [fake_key(2)])
+        self.add_other()
+        self.can(True)
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.lines(), [(pq_key(1), True)])
+        self.assertEqual(peers.known_host_keys(PEER_ID), [pq_key(2)])
+        self.assertEqual(self.lines(OTHER_ID), [(fake_key(5), False)])
+        before, stamps = self.files(), [p.stat().st_mtime_ns for p in (self.ak, peers.known_hosts_path())]
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.files(), before)
+        self.assertEqual([p.stat().st_mtime_ns for p in (self.ak, peers.known_hosts_path())], stamps)
+
+    def test_a_mac_without_a_line_gets_none(self):
+        self.add_v2()
+        self.ak.write_bytes(b"ssh-ed25519 AAAAother me\n")
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.ak.read_bytes(), b"ssh-ed25519 AAAAother me\n")
+
+    def test_an_interrupted_pairing_goes_back_to_what_the_config_says(self):
+        self.add()
+        before = self.files()
+        peers.authorize(PEER_ID, [pq_key(1)], True, GATE)
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.files(), before)
+
+    def test_an_edited_line_keeps_its_options_gate_and_place(self):
+        self.add()
+        line = (f"from=\"192.0.2.0/24\",restrict,command=\"'/other dir/agentboard' peer-gate {PEER_ID}\" "
+                f"{fake_key(1)} agentboard-peer:{PEER_ID}")
+        self.ak.write_text(f"# first\n{line}\nssh-rsa AAAAB3 last")
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.ak.read_text(), f"# first\n{line}\nssh-rsa AAAAB3 last")
+        self.edit(pq_public_key=pq_key(1))
+        self.assertTrue(peers.reconcile_trust())
+        new = line.replace(fake_key(1), pq_key(1)).replace(f'{PEER_ID}"', f'{PEER_ID} pq"')
+        self.assertEqual(self.ak.read_text(), f"# first\n{new}\nssh-rsa AAAAB3 last")
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.ak.read_text(), f"# first\n{new}\nssh-rsa AAAAB3 last")
+
+    def test_a_line_removed_just_before_the_rewrite_is_not_put_back(self):
+        self.add()
+        self.edit(pq_public_key=pq_key(1))
+        rewrite = peers._rewrite_authorized_keys
+
+        def race(*args, **kwargs):
+            self.ak.write_bytes(b"# mine\n")
+            return rewrite(*args, **kwargs)
+
+        with mock.patch.object(peers, "_rewrite_authorized_keys", race):
+            peers.reconcile_trust()
+        self.assertEqual(self.ak.read_bytes(), b"# mine\n")
+
+    def test_a_damaged_config_changes_nothing(self):
+        self.add_v2()
+        peers.config_file().write_text("{ not json")
+        before = self.files()
+        self.assertFalse(peers.reconcile_trust())
+        self.assertEqual(self.files(), before)
+
+    def test_sshd_settings_that_leave_the_type_out_keep_the_ed25519_login(self):
+        self.can(True, inbound=False)
+        self.add()
+        self.add_v2()
+        self.assertEqual(self.lines(), [(fake_key(1), False)])
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.lines(), [(fake_key(1), False)])
+        self.assertEqual(peers.known_host_keys(PEER_ID), [pq_key(2)])
+        self.assertEqual(self.row()["auth"], "mixed")
+
+    # argv
+    def _options(self, capable=True, key_file=True, **kw):
+        from agentboard import peer_cli
+        fake_ssh_files()
+        if key_file:
+            peers.pq_key_path().write_text("stand-in\n")
+        else:
+            peers.pq_key_path().unlink(missing_ok=True)
+        peer = {"id": PEER_ID, "user": "someone", "host": "mini.local", **kw.pop("peer", {})}
+        argv = peer_cli.ssh_argv(peer, "serve", capable=capable, **kw)
+        return [argv[i + 1] for i, a in enumerate(argv) if a == "-o"]
+
+    def _named(self, options, name):
+        return [o.split("=", 1)[1].strip('"') for o in options if o.startswith(f"{name}=")]
+
+    def test_argv_offers_both_keys_and_pins_one_host_key_type(self):
+        both = [str(peers.pq_key_path()), str(peers.key_path())]
+        for peer, trial, host_type in (
+                ({}, False, "ssh-ed25519"), ({"pq_host_key": pq_key(2)}, False, "ssh-mldsa44-ed25519"),
+                ({"pq_host_key": pq_key(2), "pq_host_pending": True}, False, "ssh-ed25519"),
+                ({"pq_host_key": pq_key(2), "pq_host_pending": True}, True, "ssh-mldsa44-ed25519")):
+            with self.subTest(peer=sorted(peer), trial=trial):
+                options = self._options(peer=peer, trial=trial)
+                self.assertEqual(self._named(options, "IdentityFile"), both)
+                self.assertEqual(self._named(options, "PubkeyAcceptedAlgorithms"),
+                                 ["ssh-mldsa44-ed25519,ssh-ed25519"])
+                self.assertEqual(self._named(options, "HostKeyAlgorithms"), [host_type])
+        options = self._options(key_file=False, peer={"pq_host_key": pq_key(2)})
+        self.assertEqual(self._named(options, "IdentityFile"), both[1:])
+        self.assertEqual(self._named(options, "HostKeyAlgorithms"), ["ssh-mldsa44-ed25519"])
+
+    def test_argv_never_names_the_type_to_an_ssh_without_it(self):
+        from agentboard import peer_cli
+        options = self._options(capable=False, peer={"pq_host_key": pq_key(2)})
+        self.assertFalse([o for o in options if "mldsa" in o])
+        self.assertEqual(self._named(options, "HostKeyAlgorithms"), ["ssh-ed25519"])
+        self.can(None)
+        with self.assertRaises(peer_cli.PeerUnavailable):
+            self._options(capable=None, peer={"pq_host_key": pq_key(2)})
+        for peer in ({}, {"pq_host_key": pq_key(2), "pq_host_pending": True}):
+            self.assertFalse([o for o in self._options(capable=None, peer=peer) if "mldsa" in o])
+
+    # the gate
+    def test_a_stream_ends_when_the_login_keys_change(self):
+        from agentboard import peer_gate
+        self.add()
+        peer, steps = self.entry(), []
+
+        def wait():
+            steps.append(1)
+            if len(steps) == 1:
+                self.edit(pq_public_key=pq_key(1), pq_key_pending=True)
+            return len(steps) > 5
+
+        out = io.StringIO()
+        self.assertEqual(peer_gate.serve(peer, out=out, wait=wait, detect=lambda c: None,
+                                         own_keys=lambda: {"capable": False, "key": None, "host_key": None}), 0)
+        self.assertEqual(len(steps), 1)
+
+    def test_what_ends_a_window(self):
+        from agentboard.peer_gate import open_allowed
+        self.add()
+        old = {"public_key": fake_key(1)}
+        for change in ({"pq_public_key": pq_key(1), "pq_key_pending": True}, {"pq_key_pending": None},
+                       {"pq_public_key": pq_key(3)}):
+            self.edit(**change)
+            self.assertTrue(open_allowed(PEER_ID, **old), change)
+        new = {**old, "pq_public_key": pq_key(3)}
+        self.assertTrue(open_allowed(PEER_ID, **new))
+        self.edit(pq_public_key=pq_key(4))
+        self.assertFalse(open_allowed(PEER_ID, **new))
+        self.assertTrue(open_allowed(PEER_ID, **old))
+        new["pq_public_key"] = pq_key(4)
+        for change, back in (({"allow_open": False}, {"allow_open": True}),
+                             ({"public_key": fake_key(9)}, {"public_key": fake_key(1)})):
+            self.edit(**change)
+            self.assertFalse(open_allowed(PEER_ID, **old))
+            self.assertFalse(open_allowed(PEER_ID, **new))
+            self.edit(**back)
+        peers.remove_peer(PEER_ID)
+        self.assertFalse(open_allowed(PEER_ID, **old) or open_allowed(PEER_ID, **new))
+
+    def test_a_stream_sends_a_key_that_appears_later(self):
+        from agentboard import peer_gate
+        self.add()
+        clock, own = {"t": 0.0}, {"capable": True, "key": None, "host_key": None, "host_key_state": "unknown"}
+        steps = iter((
+            lambda: own.update(key=pq_key(1), host_key=pq_key(2), host_key_state="ok"),
+            lambda: own.update(host_key=None, host_key_state="unknown"),
+            lambda: own.update(capable=None, key=None),
+            lambda: own.update(capable=False),
+        ))
+
+        def wait():
+            clock["t"] += peer_gate.ADDRESS_REFRESH_SECS
+            step = next(steps, None)
+            if step:
+                step()
+            return step is None
+
+        out = io.StringIO()
+        peer_gate.serve(self.entry(), out=out, wait=wait, clock=lambda: clock["t"],
+                        detect=lambda c: None, own_keys=lambda: dict(own), count_windows=lambda i: 0)
+        sent = [json.loads(line)["pq"] for line in out.getvalue().splitlines()]
+        self.assertEqual([(s["key"], s["host_key"]) for s in sent],
+                         [(None, None)] + [(pq_key(1), pq_key(2))] * 3 + [(None, None)])
+
+    # what Settings shows
+    def row(self):
+        from agentboard import peer_cli
+        found = self.entry()
+        auth, pq, again = peer_cli._peer_pq(found, peers.pq_capable(), peers.inbound_capable(),
+                                            peers.read_cache(PEER_ID))
+        return {"auth": auth, "key": pq["key"]["state"], "host": pq["host_key"]["state"],
+                "again": again, "pq": pq}
+
+    def shown(self):
+        row = self.row()
+        return row["auth"], row["key"], row["host"]
+
+    def test_the_listed_state_for_each_combination(self):
+        self.add()
+        self.assertEqual(self.shown(), ("ed25519", "none", "none"))
+        self.edit(pq_public_key=pq_key(1), pq_key_pending=True, pq_host_key=pq_key(2), pq_host_pending=True)
+        peers.reconcile_trust()
+        self.assertEqual(self.shown(), ("mixed", "pending", "pending"))
+        self.edit(pq_key_pending=None, pq_host_pending=None)
+        self.assertEqual(self.shown(), ("mixed", "cleanup", "cleanup"))
+        peers.reconcile_trust()
+        self.assertEqual(self.shown(), ("pq", "active", "active"))
+        self.assertEqual(self.row()["pq"]["key"]["fingerprint"], peers.key_fingerprint(pq_key(1)))
+        self.edit(pq_host_key=None)
+        peers.reconcile_trust()
+        self.assertEqual(self.shown(), ("mixed", "active", "none"))
+        for field in ("conflict", "refused"):
+            peers.write_cache(PEER_ID, {"sessions": [], "pq": {field: ["key"], "offered": {"key": True}}})
+            row = self.row()
+            self.assertTrue(row["again"])
+            self.assertEqual(row["pq"][field], ["key"])
+            self.assertEqual(row["pq"]["offered"], {"key": True, "host_key": False})
+        peers.write_cache(PEER_ID, {"sessions": [], "pq": "nonsense"})
+        self.assertFalse(self.row()["again"])
+
+    def test_keys_this_mac_cannot_use_are_unusable_never_cleanup(self):
+        self.add_v2()
+        self.can(False)
+        peers.reconcile_trust()
+        self.assertEqual(self.shown(), ("ed25519", "unusable", "unusable"))
+        self.can(True, inbound=False)
+        peers.reconcile_trust()
+        self.assertEqual(self.shown(), ("mixed", "unusable", "active"))
+        self.can(None)
+        self.assertEqual(self.shown()[1:], ("unknown", "unknown"))
+
+    def test_list_payload_and_preview_carry_the_new_fields(self):
+        import argparse
+        import contextlib
+        from agentboard import peer_cli
+        self.add_v2()
+        self.patch(peers, "ensure_pq_keypair", lambda home=None, run=None: pq_key(3))
+        self.patch(peers, "own_pq_key", lambda home=None: pq_key(3))
+        payload = peer_cli._list_payload(run=RecordingRun(), connect=mock.Mock(side_effect=OSError))
+        self.assertEqual(payload["pq"], {
+            "capable": True, "key": True, "host_key": "missing",
+            "key_fingerprint": peers.key_fingerprint(pq_key(3)), "host_key_fingerprint": None})
+        [row] = payload["peers"]
+        self.assertEqual((row["auth"], row["pair_again"], row["old_windows"]), ("pq", False, []))
+        for code, auth in ((make_code(), "ed25519"), (make_code(v=2, pq_key=pq_key(1)), "mixed"),
+                           (make_code(v=2, pq_key=pq_key(1), pq_host_key=pq_key(2)), "pq")):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(peer_cli.cmd_peers(argparse.Namespace(
+                    peers_command="add", code=code, dry_run=True)), 0)
+            self.assertEqual(json.loads(out.getvalue())["auth"], auth)
+
+
+class LiveProc:
+    """An ssh child that stays up: `send` a line, `end` it, or be terminated."""
+
+    def __init__(self, argv):
+        import queue
+        self.argv, self.rc, self.terminated = argv, None, False
+        self.queue, self.stdout, self.stderr = queue.Queue(), self, io.BytesIO()
+
+    def readline(self, _limit):
+        return self.queue.get(timeout=20)
+
+    def send(self, line):
+        self.queue.put(line + b"\n")
+
+    def end(self, stderr=b"", rc=255):
+        self.stderr, self.rc = io.BytesIO(stderr), rc
+        self.queue.put(b"")
+
+    def terminate(self):
+        self.terminated = True
+        self.end(rc=-15)
+
+    def poll(self):
+        return self.rc
+
+    def wait(self, timeout=None):
+        return self.rc
+
+    kill = terminate
+
+    @property
+    def host_type(self):
+        return next(a.split("=")[1] for a in self.argv if a.startswith("HostKeyAlgorithms="))
+
+
+class PqSyncCase(PqCase):
+    """PeerSync with the real argv, fake ssh children and a fake clock."""
+
+    def setUp(self):
+        super().setUp()
+        from agentboard import peer_gate, peer_sync
+        self.sync_mod, self.gate_mod = peer_sync, peer_gate
+        self.clock = {"t": 0.0}
+        self.procs, self.windows = [], []
+        self.made = []
+
+        def ensure(home=None, run=None):
+            self.made.append(1)
+            peers.pq_key_path().write_text("stand-in\n")
+            return pq_key(90)
+
+        self.patch(peers, "ensure_pq_keypair", ensure)
+
+    def start(self, ticks=1, **kw):
+        fake_ssh_files()
+
+        def spawn(peer, argv):
+            self.procs.append(LiveProc(argv))
+            return self.procs[-1]
+
+        self.sync = self.sync_mod.PeerSync(
+            spawner=spawn, clock=lambda: self.clock["t"],
+            wall=lambda: NOW + timedelta(seconds=self.clock["t"]), min_line_secs=0,
+            scan_windows=lambda: self.windows, **kw)
+        self.addCleanup(self.sync.stop_all)
+        for _ in range(ticks):
+            self.sync.tick()
+
+    @property
+    def proc(self):
+        return self.procs[-1]
+
+    def link(self, peer_id=PEER_ID):
+        return self.sync.links[peer_id]
+
+    def wait_for(self, condition):
+        import time
+        deadline = time.monotonic() + 10
+        while not condition():
+            self.assertLess(time.monotonic(), deadline, "timed out")
+            time.sleep(0.002)
+
+    def line(self, key=None, host_key=None, machine_id=PEER_ID, windows=None, **overrides):
+        return export_line(machine_id=machine_id, **{
+            "pq": {"key": key, "host_key": host_key, "old_key_windows": windows}, **overrides})
+
+    def deliver(self, *args, raw=None, **kwargs):
+        """One line through the newest child, handled."""
+        link = next(l for l in self.sync.links.values() if l.proc is self.proc)
+        before = link.lines
+        self.proc.send(raw if raw is not None else self.line(*args, **kwargs))
+        self.wait_for(lambda: link.lines > before)
+
+    def finish(self, stderr=b"", rc=255):
+        """End the newest child and let the next tick see it."""
+        link = next(l for l in self.sync.links.values() if l.proc is self.proc)
+        reader = link.reader
+        self.proc.end(stderr, rc)
+        reader.join(timeout=5)
+
+    def advance(self, secs):
+        self.clock["t"] += secs
+        self.sync.tick()
+
+    def cache(self, peer_id=PEER_ID):
+        return peers.read_cache(peer_id) or {}
+
+    def accept(self, key=None, host_key=None, capable=True, peer_id=PEER_ID, link_peer=None):
+        return peers.accept_pq_keys(link_peer or self.entry(peer_id), {"key": key, "host_key": host_key},
+                                    capable=capable)
+
+    def gate(self, command, via=None, peer_id=PEER_ID):
+        with mock.patch("sys.stderr"):
+            return self.gate_mod.run(peer_id, command=command, via=via, launch=lambda *a: 0)
+
+
+class PqStartTests(PqSyncCase):
+    """What peer-sync does before its first connection."""
+
+    def test_the_key_exists_before_the_first_link_starts(self):
+        self.add()
+        self.start()
+        self.assertEqual(len(self.made), 1)
+        self.assertIn(str(peers.pq_key_path()), " ".join(self.proc.argv))
+        self.advance(1000)
+        self.assertEqual(len(self.made), 1)
+
+    def test_a_failed_key_generation_is_tried_again(self):
+        self.add()
+        keys = [None, pq_key(90)]
+        self.patch(peers, "ensure_pq_keypair", lambda home=None, run=None: self.made.append(1) or keys.pop(0))
+        self.start()
+        self.assertEqual(len(self.made), 1)
+        self.advance(1)                               # not on every tick
+        self.assertEqual(len(self.made), 1)
+        for _ in range(3):
+            self.advance(self.sync_mod.RECONCILE_SECS)
+        self.assertEqual(len(self.made), 2)           # and not once there is a key
+
+    def test_a_mac_that_cannot_make_a_key_is_asked_once(self):
+        self.add()
+        self.can(False)
+        self.patch(peers, "ensure_pq_keypair", lambda home=None, run=None: self.made.append(1))
+        self.start()
+        self.advance(self.sync_mod.RECONCILE_SECS)
+        self.assertEqual(len(self.made), 1)
+
+    def test_an_unknown_capability_holds_back_only_what_needs_it(self):
+        self.can(False)
+        self.add_v2()
+        self.add_other()
+        self.can(None)
+        self.start()
+        self.assertEqual(self.made, [])
+        self.assertEqual([p.argv[-2] for p in self.procs], ["mini.local"])  # OTHER_ID only: Ed25519
+        self.assertEqual(peers.known_host_keys(PEER_ID), [fake_key(2)])
+        self.can(True)
+        self.advance(self.sync_mod.BACKOFF_MAX_SECS)
+        self.assertEqual(self.lines(), [(pq_key(1), True)])
+        self.assertEqual(peers.known_host_keys(PEER_ID), [pq_key(2)])
+        self.assertEqual([p.host_type for p in self.procs], ["ssh-ed25519", "ssh-mldsa44-ed25519"])
+
+    def test_no_link_starts_before_its_pin_is_written(self):
+        self.can(False)
+        self.add_v2()
+        self.can(True)
+        real = peers._write_if_changed
+        with mock.patch.object(peers, "_write_if_changed", side_effect=OSError(13, "denied")):
+            self.start(ticks=3)
+        self.assertEqual(self.procs, [])
+        self.assertEqual(self.lines(), [(pq_key(1), True)])  # the other file was not held up
+        self.assertIs(peers._write_if_changed, real)
+        self.advance(self.sync_mod.BACKOFF_MAX_SECS)
+        self.assertEqual(peers.known_host_keys(PEER_ID), [pq_key(2)])
+        self.assertEqual([p.host_type for p in self.procs], ["ssh-mldsa44-ed25519"])
+
+    def test_a_v2_code_on_a_mac_that_cannot_use_it_yet(self):
+        self.can(False)
+        self.add_v2()
+        self.assertEqual(self.lines(), [(fake_key(1), False)])
+        self.assertEqual(peers.known_host_keys(PEER_ID), [fake_key(2)])
+        self.assertEqual((self.entry()["pq_public_key"], self.entry()["pq_host_key"]), (pq_key(1), pq_key(2)))
+        self.start()
+        self.assertEqual(self.proc.host_type, "ssh-ed25519")
+        self.deliver()
+        self.assertEqual(self.cache()["status"], "online")
+        self.can(True)
+        self.start()
+        self.assertEqual(self.lines(), [(pq_key(1), True)])
+        self.assertEqual(self.proc.host_type, "ssh-mldsa44-ed25519")
+
+
+class PqRotationTests(PqSyncCase):
+    """The automatic switch of Macs that are already paired."""
+
+    def setUp(self):
+        super().setUp()
+        self.add()
+
+    def store_both(self):
+        self.accept(pq_key(1), pq_key(2))
+        self.assertTrue(peers.reconcile_trust())
+
+    # the wire
+    def test_an_export_carries_the_keys_at_every_share_level(self):
+        pq = {"key": pq_key(1), "host_key": None, "old_key_windows": 2}
+        for level in peers.SHARE_LEVELS:
+            line = peers.encode_export(peers.build_export(self.conn, level, now=NOW, pq=pq))
+            self.assertEqual(json.loads(line)["pq"], pq)
+        self.assertNotIn("pq", peers.build_export(self.conn, "full", now=NOW))
+
+    def test_what_this_mac_sends(self):
+        self.patch(peers, "own_pq_key", lambda home=None: pq_key(1))
+        host = lambda value: self.patch(peers, "read_pq_host_key", lambda **kw: value)
+        host((pq_key(2), "ok"))
+        own = peers.own_pq_keys()
+        self.assertEqual((own["key"], own["host_key"]), (pq_key(1), pq_key(2)))
+        host((None, "not_served"))
+        self.assertIsNone(peers.own_pq_keys()["host_key"])
+        self.can(False)
+        self.assertIsNone(peers.own_pq_keys()["key"])
+
+    def test_a_malformed_key_is_dropped_and_named_and_the_line_kept(self):
+        experimental = peers.PQ_EXPERIMENTAL_TYPE
+        for bad in (5, ["x"], f"{experimental} {pq_key(1).split()[1]}", pq_key(1, kind=experimental),
+                    "ssh-mldsa44-ed25519 not-base64", pq_key(1, body=1000), pq_key(1) + "\n",
+                    fake_key(1), "x" * 2 ** 20):
+            with self.subTest(bad=str(bad)[:50]):
+                data = peers.validate_line(self.line(key=bad, host_key=pq_key(2)))
+                self.assertEqual(data["pq"]["key"], None)
+                self.assertEqual(data["pq"]["host_key"], pq_key(2))
+                self.assertEqual(data["pq_invalid"], ["key"])
+                self.assertEqual(len(data["sessions"]), 1)
+        self.assertTrue(peers.validate_line(self.line())["pq_present"])
+        for raw in (export_line(), export_line(pq=None), export_line(pq="x"), export_line(pq=[1])):
+            self.assertFalse(peers.validate_line(raw)["pq_present"])
+
+    def test_the_old_window_count_is_a_small_number_or_nothing(self):
+        for value, kept in ((0, 0), (1000, 1000), (-1, None), (True, None), ("3", None), (1001, None),
+                            (1.0, None)):
+            self.assertEqual(peers.validate_line(self.line(windows=value))["pq"]["old_key_windows"], kept)
+
+    # storing
+    def test_new_keys_are_stored_as_pending_once(self):
+        result = self.accept(pq_key(1), pq_key(2))
+        self.assertEqual(result, {"offered": {"key": True, "host_key": True}, "conflict": [],
+                                  "refused": [], "invalid": []})
+        entry = self.entry()
+        self.assertEqual((entry["pq_public_key"], entry["pq_host_key"]), (pq_key(1), pq_key(2)))
+        self.assertTrue(entry["pq_key_pending"] and entry["pq_host_pending"])
+        self.assertEqual((entry["pq_key_source"], entry["pq_host_source"]), ("sync", "sync"))
+        self.assertIsNone(entry["pq_key_at"] or entry["pq_host_at"])
+        self.assertIn(peers.key_fingerprint(pq_key(1)), self.log())
+        stamp = peers.config_file().stat().st_mtime_ns
+        self.accept(pq_key(1), pq_key(2))
+        self.assertEqual(peers.config_file().stat().st_mtime_ns, stamp)
+
+    def _unchanged(self, key=None, host_key=None, **expected):
+        before = self.files()
+        result = self.accept(key, host_key)
+        self.assertEqual(self.files(), before)
+        self.assertEqual({k: result[k] for k in ("conflict", "refused")},
+                         {"conflict": [], "refused": [], **expected})
+
+    def test_a_stored_key_is_never_replaced(self):
+        self.accept(pq_key(1), pq_key(2))
+        self._unchanged(pq_key(3), conflict=["key"])                       # still pending
+        self._unchanged(None, pq_key(3), conflict=["host_key"])
+        self.edit(pq_key_pending=None, pq_host_pending=None)
+        self._unchanged(pq_key(3), pq_key(4), conflict=["key", "host_key"])  # confirmed
+        self.add_v2()
+        self._unchanged(pq_key(3), pq_key(4), conflict=["key", "host_key"])  # from a code
+        self.assertIn("pq_key_conflict", self.log())
+
+    def test_a_key_that_is_not_the_senders_is_refused(self):
+        self.add_other(v=2, pq_key=pq_key(5), pq_host_key=pq_key(6))
+        for claimed in (pq_key(5), pq_key(6)):
+            self._unchanged(claimed, refused=["key"])
+            self._unchanged(None, claimed, refused=["host_key"])
+        self._unchanged(pq_key(7), pq_key(7), refused=["key", "host_key"])
+        self.patch(peers, "own_pq_key", lambda home=None: pq_key(8))
+        own_host = self.tmp_path / "own host.pub"
+        own_host.write_text(pq_key(9) + " root@mac\n")
+        self.patch(peers, "PQ_HOST_KEY_PATH", own_host)
+        self._unchanged(pq_key(8), pq_key(9), refused=["key", "host_key"])
+        self.accept(pq_key(1))
+        self._unchanged(None, pq_key(1), refused=["host_key"])  # one key as both, in two lines
+        self.assertIn("pq_key_refused", self.log())
+
+    def test_a_login_key_another_authorized_keys_line_holds_is_refused(self):
+        marked = self.ak.read_text()
+        for line in (f"{pq_key(1)} me@laptop", f'from="a b,c",no-pty  {pq_key(1).replace(" ", "  ")}',
+                     f"{pq_key(1)}\r", peers.authorized_line(OTHER_ID, pq_key(1), True, GATE)):
+            for text in (f"{marked}{line}", f"{line}\n{marked}"):
+                with self.subTest(line=line[:30]):
+                    self.ak.write_bytes(text.encode())
+                    self._unchanged(pq_key(1), refused=["key"])
+        self.assertIn("found_in=authorized_keys", self.log())
+        # This Mac's own marked line doesn't count, nor does another key's.
+        self.ak.write_text(f"{pq_key(3)} me\n{marked}" + peers.authorized_line(PEER_ID, pq_key(1), True, GATE))
+        self.assertEqual(self.accept(pq_key(1))["refused"], [])
+        self.assertEqual(self.entry()["pq_public_key"], pq_key(1))
+
+    def test_authorized_keys_is_read_again_under_the_config_lock(self):
+        real = peers.update_config
+
+        def line_added_first(mutate, home=None):
+            with self.ak.open("a") as f:
+                f.write(f"{pq_key(1)} me\n")
+            return real(mutate, home)
+
+        config = peers.config_file().read_bytes()
+        with mock.patch.object(peers, "update_config", line_added_first):
+            self.assertEqual(self.accept(pq_key(1))["refused"], ["key"])
+        self.assertEqual(peers.config_file().read_bytes(), config)
+
+    def test_an_unreadable_authorized_keys_stores_nothing(self):
+        config = peers.config_file().read_bytes()
+        self.ak.unlink()
+        self.ak.mkdir()
+        self.accept(pq_key(1))
+        self.assertEqual(peers.config_file().read_bytes(), config)
+        self.assertIn("pq_store_failed", self.log())
+
+    def test_a_repeated_warning_is_logged_once(self):
+        self.accept(pq_key(1))
+        for _ in range(3):
+            self.accept(pq_key(3))
+        self.assertEqual(self.log().count("pq_key_conflict"), 1)
+
+    def test_nothing_is_stored_without_the_capability(self):
+        before = self.files()
+        for capable in (False, None):
+            result = self.accept(pq_key(1), capable=capable)
+            self.assertEqual(result["offered"], {"key": True, "host_key": False})
+        self.assertEqual(self.files(), before)
+
+    def test_a_mac_paired_again_meanwhile_stores_nothing(self):
+        link_peer = self.entry()
+        for change in ({"key": fake_key(8)}, {"host_key": fake_key(8)}):
+            self.add(**change)
+            before = self.files()
+            self.accept(pq_key(1), pq_key(2), link_peer=link_peer)
+            self.assertEqual(self.files(), before)
+
+    def test_another_macs_line_never_reaches_the_store(self):
+        self.add_other()
+        self.start()
+        before = self.files()
+        with mock.patch.object(peers, "accept_pq_keys", side_effect=AssertionError):
+            self.assertFalse(self.sync.handle_line(self.link(), self.line(pq_key(1), machine_id=OTHER_ID)))
+        self.assertEqual(self.files(), before)
+
+    def test_the_gate_stores_nothing_from_a_command(self):
+        self.assertEqual(self.gate_mod.VERBS, ("serve", "mark", "attach", "resume", "focus"))
+        before = self.files()
+        for command in (f"serve {pq_key(1)}", "pq", pq_key(1), "serve pq"):
+            self.assertEqual(self.gate(command), self.gate_mod.EXIT_REFUSED)
+        self.assertEqual(self.files(), before)
+
+    def test_two_macs_offering_one_key_at_once_get_it_for_one(self):
+        import threading
+        self.add_other()
+        for _ in range(5):
+            results, barrier = {}, threading.Barrier(2)
+
+            def offer(peer_id):
+                peer = self.entry(peer_id)
+                barrier.wait()
+                results[peer_id] = self.accept(pq_key(1), link_peer=peer)
+
+            threads = [threading.Thread(target=offer, args=(i,)) for i in (PEER_ID, OTHER_ID)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(timeout=10)
+            holders = [i for i in (PEER_ID, OTHER_ID) if self.entry(i)["pq_public_key"]]
+            self.assertEqual(len(holders), 1)
+            self.assertEqual([i for i, r in results.items() if r["refused"]],
+                             [i for i in (PEER_ID, OTHER_ID) if i not in holders])
+            self.edit(holders[0], pq_public_key=None, pq_key_pending=None, pq_key_source=None)
+
+    def test_a_key_claimed_by_another_mac_can_be_freed(self):
+        self.add_other()
+        self.accept(pq_key(5), peer_id=PEER_ID)  # really OTHER_ID's key
+        line = self.lines(OTHER_ID)
+        self.assertEqual(self.accept(pq_key(5), peer_id=OTHER_ID)["refused"], ["key"])
+        self.assertEqual(self.lines(OTHER_ID), line)
+        peers.remove_peer(PEER_ID)
+        self.accept(pq_key(5), peer_id=OTHER_ID)
+        self.assertEqual(self.entry(OTHER_ID)["pq_public_key"], pq_key(5))
+
+    # the two lines
+    def test_a_pending_key_has_a_second_line_and_a_confirmed_one_the_only_line(self):
+        first = self.ak.read_text().rstrip("\n")
+        line = first.replace("restrict,", 'from="192.0.2.0/24",restrict,').replace(GATE, "/other/agentboard")
+        self.ak.write_text(f"# a\n{line}\n# b")
+        self.accept(pq_key(1), pq_key(2))
+        self.assertTrue(peers.reconcile_trust())
+        new = line.replace(fake_key(1), pq_key(1)).replace(f'{PEER_ID}"', f'{PEER_ID} pq"')
+        self.assertEqual(self.ak.read_text(), f"# a\n{line}\n{new}\n# b")
+        self.assertEqual(peers.known_host_keys(PEER_ID), [fake_key(2), pq_key(2)])
+        before = self.files()
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.files(), before)
+        self.edit(pq_key_pending=None, pq_host_pending=None)
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.ak.read_text(), f"# a\n{new}\n# b")
+        self.assertEqual(peers.known_host_keys(PEER_ID), [pq_key(2)])
+
+    def test_a_line_whose_command_was_edited_is_left_alone(self):
+        self.accept(pq_key(1))
+        self.ak.write_text(self.ak.read_text().replace(f'{PEER_ID}"', f'{PEER_ID} --mine"', 1))
+        before = self.ak.read_bytes()
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.ak.read_bytes(), before)
+        self.assertIn("pq_line_unrecognised", self.log())
+
+    def test_a_mac_without_a_line_gets_neither(self):
+        self.ak.write_bytes(b"# none\n")
+        self.accept(pq_key(1))
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.ak.read_bytes(), b"# none\n")
+
+    def test_allow_opening_changes_both_lines_of_a_pending_mac(self):
+        self.store_both()
+        peers.set_peer(PEER_ID, allow_open=False, bin_path=GATE)
+        self.assertEqual(self.lines(), [(fake_key(1), False), (pq_key(1), True)])
+        self.assertNotIn(b"pty", self.ak.read_bytes())
+        peers.set_peer(PEER_ID, allow_open=True, bin_path=GATE)
+        self.assertEqual(self.ak.read_bytes().count(b"restrict,pty,"), 2)
+
+    # proof of the client key
+    def test_a_login_under_the_pq_line_confirms_the_key(self):
+        self.accept(pq_key(1))
+        self.gate("nonsense", via="pq")  # no such line yet
+        self.assertTrue(self.entry()["pq_key_pending"])
+        peers.reconcile_trust()
+        self.gate("nonsense")  # the Ed25519 line
+        self.assertTrue(self.entry()["pq_key_pending"])
+        self.assertEqual(self.gate("nonsense", via="pq"), self.gate_mod.EXIT_REFUSED)
+        entry = self.entry()
+        self.assertFalse(entry["pq_key_pending"])
+        self.assertIsNotNone(entry["pq_key_at"])
+        self.assertIn("pq_key_confirmed", self.log())
+        stamp = peers.config_file().stat().st_mtime_ns
+        self.gate("nonsense", via="pq")
+        self.assertEqual(peers.config_file().stat().st_mtime_ns, stamp)
+
+    def test_a_pq_line_with_another_key_proves_nothing(self):
+        self.store_both()
+        self.ak.write_text(self.ak.read_text().replace(pq_key(1), pq_key(3)))
+        self.gate("serve x", via="pq")
+        self.assertTrue(self.entry()["pq_key_pending"])
+
+    def test_an_unwritable_config_never_stops_the_verb(self):
+        self.store_both()
+        insert_session(self.conn, session_id="s1")
+        with mock.patch.object(peers, "update_config", side_effect=OSError(28, "full")), \
+                mock.patch.object(self.gate_mod, "_mark", return_value=0):
+            self.assertEqual(self.gate("mark claude s1 done", via="pq"), 0)
+        self.assertTrue(self.entry()["pq_key_pending"])
+
+    def _serve_until(self, change):
+        """How many waits a `serve` without the word lasts (6: to the end)."""
+        steps = []
+
+        def wait():
+            steps.append(1)
+            if len(steps) == 2:
+                change()
+                os.utime(peers.config_file())
+            return len(steps) > 5
+
+        self.gate_mod.serve(self.entry(), out=io.StringIO(), wait=wait, detect=lambda c: None,
+                            own_keys=lambda: {"capable": False, "key": None, "host_key": None})
+        return len(steps)
+
+    def test_a_stream_ends_once_when_its_pq_line_appears(self):
+        self.accept(pq_key(1))
+        self.assertEqual(self._serve_until(peers.reconcile_trust), 2)
+        self.assertEqual(self._serve_until(lambda: None), 6)  # the line was there from the start
+
+    # proof of the host key
+    def test_the_host_key_is_confirmed_by_a_trial_that_delivers_a_line(self):
+        from agentboard import peer_cli
+        self.start()
+        self.assertEqual(self.proc.host_type, "ssh-ed25519")
+        self.deliver(pq_key(1), pq_key(2))
+        self.sync.tick()
+        self.assertEqual([p.host_type for p in self.procs], ["ssh-ed25519", "ssh-mldsa44-ed25519"])
+        self.assertTrue(self.procs[0].terminated)
+        self.assertIn("HostKeyAlgorithms=ssh-ed25519", peer_cli.ssh_argv(self.entry(), "mark x"))
+        self.deliver(pq_key(1), pq_key(2))
+        entry = self.entry()
+        self.assertFalse(entry["pq_host_pending"])
+        self.assertIsNotNone(entry["pq_host_at"])
+        self.sync.tick()
+        self.assertEqual(peers.known_host_keys(PEER_ID), [pq_key(2)])
+        self.assertEqual(len(self.procs), 2)  # confirming restarts nothing
+        self.assertEqual(self.cache()["status"], "online")
+        # From here on a failure is an ordinary one, with no way back to Ed25519.
+        self.finish(b"Unable to negotiate with 192.0.2.1 port 22: no matching host key type found. "
+                    b"Their offer: ssh-ed25519")
+        self.sync.tick()
+        self.assertEqual((self.cache()["status"], self.cache()["error_kind"]), ("offline", "host_key"))
+        self.assertEqual(len(self.procs), 2)
+        self.advance(5)
+        self.assertEqual(self.proc.host_type, "ssh-mldsa44-ed25519")
+
+    def test_a_failed_trial_is_no_outage_and_is_tried_again_later(self):
+        for error in (b"no matching host key type found", b"Host key verification failed."):
+            with self.subTest(error=error):
+                self.add()
+                self.procs.clear()
+                self.start()
+                self.deliver(None, pq_key(2))
+                self.sync.tick()
+                self.finish(error)
+                self.sync.tick()
+                self.assertEqual([p.host_type for p in self.procs],
+                                 ["ssh-ed25519", "ssh-mldsa44-ed25519", "ssh-ed25519"])
+                self.assertEqual(self.cache()["status"], "online")
+                self.assertEqual(self.cache()["pq"]["host_trial_error"], "host_key")
+                self.assertEqual(self.link().backoff, self.sync_mod.BACKOFF_START_SECS)
+                self.deliver(None, pq_key(2))
+                self.assertEqual(self.cache()["pq"]["host_trial_error"], "host_key")
+                self.advance(self.sync_mod.PQ_TRIAL_RETRY_SECS - 1)
+                self.assertEqual(len(self.procs), 3)
+                with mock.patch.object(self.sync, "_failed", side_effect=AssertionError):
+                    self.advance(1)
+                self.sync.tick()
+                self.assertEqual(len(self.procs), 4)
+                self.assertEqual(self.proc.host_type, "ssh-mldsa44-ed25519")
+                self.assertEqual(self.cache()["status"], "online")
+                self.deliver(None, pq_key(2))
+                self.assertFalse(self.entry()["pq_host_pending"])
+                self.assertIsNone(self.cache()["pq"]["host_trial_error"])
+
+    def test_once_makes_no_trial(self):
+        self.accept(None, pq_key(2))
+        self.start(once=True, ticks=2)
+        self.assertEqual([p.host_type for p in self.procs], ["ssh-ed25519"])
+
+    # interruptions
+    def test_every_interrupted_step_converges(self):
+        both, pins = [(fake_key(1), False), (pq_key(1), True)], [fake_key(2), pq_key(2)]
+        self.accept(pq_key(1), pq_key(2))          # stored, no second lines
+        self.assertEqual((self.lines(), peers.known_host_keys(PEER_ID)), (both[:1], pins[:1]))
+        peers.reconcile_trust()
+        self.assertEqual((self.lines(), peers.known_host_keys(PEER_ID)), (both, pins))
+        peers.reconcile_trust()                    # no login yet: both stay
+        self.assertEqual((self.lines(), peers.known_host_keys(PEER_ID)), (both, pins))
+        self.edit(pq_key_pending=None, pq_host_pending=None)  # confirmed, old ones still there
+        peers.reconcile_trust()
+        self.assertEqual((self.lines(), peers.known_host_keys(PEER_ID)), (both[1:], pins[1:]))
+
+    def test_storing_and_confirming_at_once_lose_neither(self):
+        import threading
+        self.accept(pq_key(1))
+        peers.reconcile_trust()
+        peer = self.entry()
+        threads = [threading.Thread(target=peers.confirm_pq_login, args=(PEER_ID,)),
+                   threading.Thread(target=self.accept, kwargs={"host_key": pq_key(2), "link_peer": peer})]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+        entry = self.entry()
+        self.assertFalse(entry["pq_key_pending"])
+        self.assertEqual((entry["pq_host_key"], entry["pq_host_pending"]), (pq_key(2), True))
+
+    # other Macs
+    def test_an_older_agentboard_changes_nothing(self):
+        from agentboard import peer_cli
+        before = self.files()
+        self.start()
+        self.deliver(raw=export_line())
+        self.sync.tick()
+        self.assertEqual(self.files()[:2], before[:2])
+        self.assertFalse(peer_cli._peer_pq(self.entry(), True, True, self.cache())[2])
+
+    def test_pairing_again_by_code_wins_over_what_sync_stored(self):
+        self.store_both()
+        self.add_v2(pq_key=pq_key(3), pq_host_key=pq_key(4))
+        entry = self.entry()
+        self.assertEqual((entry["pq_public_key"], entry["pq_key_source"], entry["pq_key_pending"]),
+                         (pq_key(3), "code", False))
+        self.assertEqual(self.lines(), [(pq_key(3), True)])
+        self.add()
+        self.assertIsNone(self.entry()["pq_public_key"])
+        self.accept(pq_key(3))
+        self.assertTrue(self.entry()["pq_key_pending"])
+
+    def test_an_older_gate_keeps_the_ed25519_line_until_it_is_updated(self):
+        self.accept(pq_key(1))
+        before = self.ak.read_bytes()
+        self.patch(peers, "gate_takes_pq", lambda argv, run=None: False)
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.ak.read_bytes(), before)
+        self.assertIn("pq_gate_too_old", self.log())
+        asked = []
+        self.patch(peers, "gate_takes_pq", lambda argv, run=None: asked.append(list(argv)) or True)
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(asked, [[GATE, "peer-gate"]])
+        self.assertEqual(self.lines(), [(fake_key(1), False), (pq_key(1), True)])
+
+    def test_an_unwritable_authorized_keys_holds_back_neither_link_nor_trial(self):
+        self.start()
+        with mock.patch.object(peers, "_rewrite_authorized_keys", side_effect=OSError(13, "denied")):
+            self.deliver(pq_key(1), pq_key(2))
+            self.sync.tick()
+            self.assertEqual(self.lines(), [(fake_key(1), False)])
+            self.assertEqual(peers.known_host_keys(PEER_ID), [fake_key(2), pq_key(2)])
+            self.assertEqual(self.proc.host_type, "ssh-mldsa44-ed25519")
+            self.finish(b"no matching host key type found")
+            self.sync.tick()
+            self.assertEqual(self.proc.host_type, "ssh-ed25519")
+            self.deliver(pq_key(1), pq_key(2))
+            self.assertEqual(self.cache()["status"], "online")
+
+    def test_an_unknown_capability_with_a_pending_host_key_still_connects(self):
+        self.accept(None, pq_key(2))
+        self.can(None)
+        self.start()
+        self.assertEqual(self.proc.host_type, "ssh-ed25519")
+
+    def test_a_failed_store_keeps_the_line_and_is_tried_again(self):
+        self.start()
+        for error in (OSError(28, "full"), peers.MalformedConfigError("x")):
+            with mock.patch.object(peers, "update_config", side_effect=error):
+                self.deliver(pq_key(1), pq_key(2))
+            self.assertEqual((self.cache()["status"], len(self.cache()["sessions"])), ("online", 1))
+            self.assertIsNone(self.cache()["error"])
+            self.assertIsNone(self.entry()["pq_public_key"])
+        self.deliver(pq_key(1), pq_key(2))
+        self.assertEqual(self.entry()["pq_public_key"], pq_key(1))
+        self.sync.tick()  # the trial
+        with mock.patch.object(peers, "update_config", side_effect=OSError(28, "full")):
+            self.deliver(pq_key(1), pq_key(2))
+        self.assertTrue(self.entry()["pq_host_pending"])
+        self.assertEqual(self.cache()["status"], "online")
+        self.deliver(pq_key(1), pq_key(2))
+        self.assertFalse(self.entry()["pq_host_pending"])
+
+    def test_a_leftover_line_is_shown_and_dropped_by_the_periodic_check(self):
+        from agentboard import peer_cli
+        self.store_both()
+        self.edit(pq_key_pending=None, pq_host_pending=None)
+        self.start()
+        self.assertEqual(self.lines(), [(pq_key(1), True)])
+        peers.authorize(PEER_ID, [fake_key(1), pq_key(1)], True, GATE)
+        auth, pq, _ = peer_cli._peer_pq(self.entry(), True, True, None)
+        self.assertEqual((auth, pq["key"]["state"]), ("mixed", "cleanup"))
+        self.advance(self.sync_mod.RECONCILE_SECS)
+        self.assertEqual(self.lines(), [(pq_key(1), True)])
+
+    # a gate process from before the other Mac's update
+    def test_a_line_without_the_field_reopens_the_connection_after_a_while(self):
+        self.start()
+        self.deliver(raw=export_line())
+        self.advance(self.sync_mod.PQ_LEGACY_RECONNECT_SECS - 1)
+        self.assertEqual(len(self.procs), 1)
+        with mock.patch.object(self.sync, "_failed", side_effect=AssertionError):
+            self.advance(1)
+            self.sync.tick()
+        self.assertEqual(len(self.procs), 2)
+        self.assertTrue(self.procs[0].terminated)
+        self.assertEqual(self.cache()["status"], "online")
+        self.assertEqual(self.link().backoff, self.sync_mod.BACKOFF_START_SECS)
+        self.deliver(pq_key(1))
+        self.assertEqual(self.entry()["pq_public_key"], pq_key(1))
+
+    def test_a_current_gate_or_an_incapable_mac_reopens_nothing(self):
+        self.start()
+        self.deliver()  # a `pq` object with nulls
+        self.advance(5000)
+        self.assertEqual(len(self.procs), 1)
+        self.deliver(raw=export_line())
+        for value in (False, None):
+            self.can(value)
+            self.advance(5000)
+        self.assertEqual(len(self.procs), 1)
+
+    def test_a_line_of_an_ended_connection_stores_nothing(self):
+        self.start()
+        link, old = self.link(), self.link().generation
+        self.deliver(raw=export_line())
+        self.advance(self.sync_mod.PQ_LEGACY_RECONNECT_SECS)
+        before = self.files()
+        self.assertFalse(self.sync.handle_line(link, self.line(pq_key(1)), old))
+        self.assertEqual(self.files(), before)
+
+    # windows still on the old key
+    def _table(self, rows):
+        out = "".join(f"{pid} {ppid} {stat} {command}\n" for pid, ppid, stat, command in rows)
+        return lambda argv, **kw: done(argv, 0, out)
+
+    def test_the_count_of_old_windows_here(self):
+        from agentboard import peer_windows
+        gate = f"/usr/bin/python3 /x/agentboard peer-gate {PEER_ID}"
+        rows = [(10, 1, "Ss", f"zsh -c '/x/agentboard' peer-gate {PEER_ID}"), (11, 10, "S", gate),
+                (12, 11, "Ss", "tmux attach"),                         # a window
+                (20, 1, "S", gate + " pq"), (21, 20, "Ss", "tmux"),    # on the new key
+                (30, 1, "S", gate), (31, 30, "S", "ps"),                # a serve and its probe
+                (40, 1, "S", gate.replace(PEER_ID, OTHER_ID)), (41, 40, "Ss", "tmux"),
+                (50, 1, "Z", gate), (51, 50, "Ss", "tmux")]
+        leads = lambda pid: pid in (12, 21, 41, 51)
+        seen = []
+        table = self._table(rows)
+        run = lambda argv, **kw: seen.append(argv) or table(argv, **kw)
+        self.assertEqual(peer_windows.count_old_gates(PEER_ID, run, leads), 1)
+        self.assertIn(str(os.getuid()), seen[0])  # this user's processes only
+        self.assertIsNone(peer_windows.count_old_gates(PEER_ID, lambda a, **k: done(a, 1), leads))
+        self.assertIsNone(peer_windows.count_old_gates(
+            PEER_ID, mock.Mock(side_effect=subprocess.TimeoutExpired("ps", 5)), leads))
+
+    def _counts(self, results, via=None):
+        """The old_key_windows of each line sent while the count goes through
+        `results`, one scan interval apart."""
+        clock, results = {"t": 0.0}, iter(results)
+
+        def wait():
+            clock["t"] += peers.HEARTBEAT_SECS
+            return clock["t"] >= 3 * peers.HEARTBEAT_SECS
+
+        out = io.StringIO()
+        self.gate_mod.serve(self.entry(), out=out, wait=wait, clock=lambda: clock["t"],
+                            detect=lambda c: None, via="pq", count_windows=lambda i: next(results),
+                            own_keys=lambda: {"capable": False, "key": None, "host_key": None})
+        return [json.loads(l)["pq"]["old_key_windows"] for l in out.getvalue().splitlines()]
+
+    def test_the_count_is_sent_only_when_the_old_key_is_refused_here(self):
+        self.store_both()
+        never = iter(())
+        self.assertEqual(self._counts(never), [None] * 3)      # pending
+        self.edit(pq_key_pending=None)
+        self.assertEqual(self._counts(never), [None] * 3)      # the Ed25519 line is still there
+        self.can(True, inbound=False)
+        peers.reconcile_trust()
+        self.assertEqual(self._counts(never), [None] * 3)      # ... on purpose
+        self.can(True)
+        self.patch(peers, "gate_takes_pq", lambda argv, run=None: False)
+        peers.reconcile_trust()
+        self.assertEqual(self._counts(never), [None] * 3)
+        self.patch(peers, "gate_takes_pq", lambda argv, run=None: True)
+        peers.reconcile_trust()
+        self.assertEqual(self._counts([None, 2, None]), [None, 2, 2])  # a failed scan repeats
+
+    def _window(self, sid="s1", started=-100, pid=100, verb="attach", pq_host=False, peer_id=PEER_ID):
+        return {"peer_id": peer_id, "verb": verb, "tool": "claude", "session_id": sid, "pid": pid,
+                "started": peers.now_iso(NOW + timedelta(seconds=started)), "pq_host": pq_host}
+
+    def listed(self):
+        return [w["session_id"] for w in self.cache().get("old_windows") or []]
+
+    def test_the_windows_this_mac_has_open(self):
+        from agentboard import peer_cli, peer_windows
+        fake_ssh_files()
+        peers.pq_key_path().write_text("x")
+        peer = {**self.entry(), "pq_host_key": pq_key(2)}
+        argvs = [peer_cli.ssh_argv(peer, "attach claude new-1", tty=True),
+                 # As the version before post-quantum keys built it.
+                 [a for a in peer_cli.ssh_argv(peer, "resume codex old-1", tty=True, capable=False)
+                  if not a.startswith(("HostKeyAlgorithms", "KexAlgorithms"))],
+                 peer_cli.ssh_argv(peer, "serve"), peer_cli.ssh_argv(peer, "focus claude s1"),
+                 ["/usr/bin/ssh", "somewhere", "attach claude x"], ["/usr/bin/vim", "notes -- a attach claude x"]]
+        self.assertIn(" ", str(peers.key_path()))
+        # `-o` pairs whose value was taken out above go with it.
+        old = argvs[1]
+        argvs[1] = [a for i, a in enumerate(old) if not (a == "-o" and old[i + 1] == "-o")]
+        out = "".join(f"  {100 + i} Wed Dec 16 01:0{9 - i}:00 2026     {' '.join(argv)}\n"
+                      for i, argv in enumerate(argvs))
+        env = {}
+        windows = peer_windows.ssh_windows(lambda argv, **kw: env.update(kw["env"]) or done(argv, 0, out))
+        self.assertEqual([(w["peer_id"], w["verb"], w["tool"], w["session_id"], w["pid"], w["pq_host"])
+                          for w in windows],
+                         [(PEER_ID, "resume", "codex", "old-1", 101, False),
+                          (PEER_ID, "attach", "claude", "new-1", 100, True)])
+        self.assertEqual(windows[1]["started"], "2026-12-16T01:09:00.000000Z")
+        self.assertEqual((env["LC_ALL"], env["TZ"]), ("C", "UTC"))
+        self.assertIsNone(peer_windows.ssh_windows(lambda argv, **kw: done(argv, 1)))
+        self.assertEqual([w["session_id"] for w in peer_windows.old_windows(windows, peer, True, None, None)],
+                         ["old-1"])
+        for changed in ({"pq_host_pending": True}, {"pq_host_key": None}):
+            self.assertEqual(peer_windows.old_windows(windows, {**peer, **changed}, True, None, None), [])
+        self.assertEqual(peer_windows.old_windows(windows, peer, False, None, None), [])
+
+    def test_old_windows_are_listed_until_they_close(self):
+        self.windows = [self._window("a", -300, 1), self._window("b", -200, 2, "resume"),
+                        self._window("c", -100, 3), self._window("x", -400, 4, peer_id=OTHER_ID)]
+        self.start()
+        self.deliver(windows=2)  # this Mac holds no key of that one: its count alone decides
+        self.advance(15)
+        self.assertEqual(self.listed(), ["a", "b"])
+        self.assertEqual(set(self.cache()["old_windows"][0]), {"verb", "tool", "session_id", "pid", "started"})
+        [row] = [p for p in peers.remote_entries(peers.load_config(), NOW)[1]]
+        self.assertEqual([w["session_id"] for w in row["old_windows"]], ["a", "b"])
+        self.finish()
+        self.windows = self.windows[1:]
+        self.advance(15)  # offline now
+        self.assertEqual(self.cache()["status"], "offline")
+        self.assertEqual(self.listed(), ["b", "c"])
+        self.windows = None
+        self.advance(15)
+        self.assertEqual(self.listed(), ["b", "c"])  # ps failed
+        self.windows = []
+        self.advance(15)
+        self.assertEqual(self.listed(), [])
+
+    def test_a_window_opened_again_is_never_listed_however_stale_the_count(self):
+        self.windows = [self._window("a", -300, 1)]
+        self.start()
+        self.deliver(windows=1)
+        since = self.cache()["old_key_since"]
+        self.advance(15)
+        self.assertEqual(self.listed(), ["a"])
+        self.windows = [self._window("a", 20, 9)]  # closed and opened again
+        for _ in range(3):
+            self.advance(15)
+            self.deliver(windows=1)
+            self.assertEqual(self.listed(), [])
+        self.assertEqual(self.cache()["old_key_since"], since)
+        self.start()  # peer-sync restarted
+        self.deliver(windows=1)
+        self.advance(15)
+        self.assertEqual((self.cache()["old_key_since"], self.listed()), (since, []))
+        self.deliver(raw=export_line())  # no `pq` object: neither changes
+        self.assertEqual((self.cache()["old_key_windows"], self.cache()["old_key_since"]), (1, since))
+        self.deliver(windows=None)
+        self.assertIsNone(self.cache()["old_key_since"])
+
+    def test_a_scan_that_finds_the_same_writes_no_cache_file(self):
+        self.windows = [self._window("a")]
+        self.start()
+        self.deliver(windows=1)
+        self.advance(15)
+        stamp = peers.cache_path(PEER_ID).stat().st_mtime_ns
+        self.advance(15)
+        self.assertEqual(peers.cache_path(PEER_ID).stat().st_mtime_ns, stamp)
+
+    def test_no_scan_runs_while_no_window_can_be_old(self):
+        self.start()
+        self.sync.scan_windows = mock.Mock(side_effect=AssertionError)
+        self.deliver(windows=0)
+        self.advance(15)
+        self.advance(15)
+
+    def test_a_host_key_this_mac_cannot_use_marks_no_window(self):
+        self.add_v2()
+        self.windows = [self._window("a")]
+        self.can(False)
+        self.start()
+        self.deliver()
+        self.advance(15)
+        self.assertEqual(self.listed(), [])
+
+    def test_the_snapshot_starts_no_process(self):
+        peers.write_cache(PEER_ID, {"sessions": [], "received_at": peers.now_iso(NOW), "old_windows": [
+            {k: v for k, v in self._window("a").items() if k not in ("peer_id", "pq_host")},
+            {"verb": "serve"}, "x", None]})
+        with mock.patch("subprocess.run", side_effect=AssertionError), \
+                mock.patch("subprocess.Popen", side_effect=AssertionError):
+            [row] = peers.remote_entries(peers.load_config(), NOW)[1]
+        self.assertEqual([w["session_id"] for w in row["old_windows"]], ["a"])
+
+    def test_the_count_with_real_processes(self):
+        import pty
+        import time
+        from agentboard import peer_windows
+        driver = self.tmp_path / "driver.py"
+        driver.write_text(
+            "import os, subprocess, sys\n"
+            f"sys.path.insert(0, {str(SHIM.parents[1])!r})\n"
+            "from agentboard import peer_gate\n"
+            "if os.environ['HOW'] == 'plain':\n"
+            "    subprocess.run(['/bin/sleep', '60'])\n"
+            "else:\n"
+            "    peer_gate.supervise(sys.argv[2], ['/bin/sleep', '60'], allowed=lambda: True,\n"
+            "                        tty_fd=0 if os.environ['HOW'] == 'pty' else None)\n")
+
+        def count(how, *words):
+            master, slave = pty.openpty()
+            proc = subprocess.Popen([sys.executable, str(driver), "peer-gate", PEER_ID, *words],
+                                    env={**os.environ, "HOW": how}, stdin=slave, stdout=slave,
+                                    stderr=slave, start_new_session=True)
+            try:
+                deadline = time.monotonic() + 10
+                while not subprocess.run(["/usr/bin/pgrep", "-P", str(proc.pid), "sleep"],
+                                         capture_output=True).stdout:
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.05)
+                return peer_windows.count_old_gates(PEER_ID)
+            finally:
+                kids = subprocess.run(["/usr/bin/pgrep", "-P", str(proc.pid)], capture_output=True, text=True)
+                for pid in [int(p) for p in kids.stdout.split()] + [proc.pid]:
+                    _kill_quietly(pid)
+                proc.wait(timeout=10)
+                os.close(master)
+                os.close(slave)
+
+        self.assertEqual(count("pty"), 1)
+        self.assertEqual(count("no pty"), 1)
+        self.assertEqual(count("pty", "pq"), 0)
+        self.assertEqual(count("plain"), 0)
+
+    def test_an_open_window_survives_the_switch(self):
+        child = subprocess.Popen(["/bin/sleep", "60"])
+        self.addCleanup(lambda: (child.poll() is None and child.kill(), child.wait()))
+        steps = [lambda: None, lambda: self.store_both(), lambda: peers.confirm_pq_login(PEER_ID),
+                 peers.reconcile_trust, lambda: self.assertIsNone(child.poll()),
+                 lambda: peers.set_peer(PEER_ID, allow_open=False, bin_path=GATE)]
+        done_steps = []
+
+        def allowed():
+            if steps:
+                steps.pop(0)()
+                done_steps.append(self.gate_mod.open_allowed(PEER_ID, public_key=fake_key(1)))
+                return done_steps[-1]
+            return False
+
+        with mock.patch("sys.stderr"):
+            self.gate_mod.supervise(PEER_ID, ["x"], allowed=allowed, spawn=lambda argv: child, poll_secs=0.02)
+        self.assertEqual(done_steps, [True] * 5 + [False])
+        self.assertEqual(self.lines(), [(pq_key(1), True)])
+
+
+class PqLoopbackTests(AgentBoardTestCase):
+    """The real ssh, sshd and ssh-keygen over loopback, through ssh_argv. As
+    in LoopbackSshd.pair, this Mac's own keys stand in for the peer's."""
+
+    def setUp(self):
+        real, self.real_inbound = peers.pq_capable, peers.inbound_capable
+        super().setUp()
+        require_pq_kex(self)
+        listed = subprocess.run(["/usr/bin/ssh", "-Q", "key"], capture_output=True, text=True, timeout=10)
+        if peers.PQ_KEY_TYPE not in listed.stdout.split():
+            self.skipTest(f"/usr/bin/ssh has no {peers.PQ_KEY_TYPE}")
+        self.patch(peers, "pq_capable", real)
+        self.patch(peers, "inbound_capable", lambda run=None: True)
+        peers._verified_pq_pairs.clear()
+
+    def serve(self, *host_key_types):
+        """An sshd paired by a v1 code, and this Mac's post-quantum key made."""
+        sshd = LoopbackSshd(self, host_key_types=host_key_types)
+        sshd.pair()
+        sshd.start()
+        self.own = peers.ensure_pq_keypair()
+        self.assertTrue(peers.valid_pq_key(self.own))
+        return sshd
+
+    def both(self):
+        return self.serve("ed25519", peers.PQ_KEYGEN_TYPE)
+
+    def host_key(self, sshd):
+        return sshd.public(sshd.host_keys[peers.PQ_KEYGEN_TYPE])
+
+    def store(self, **fields):
+        def mutate(data):
+            data["peers"][0].update(fields)
+        peers.update_config(mutate)
+
+    def kind(self, result):
+        from agentboard import peer_sync
+        self.assertEqual(result.returncode, 255, result.stderr)
+        return peer_sync._friendly_error(result.stderr)[1]
+
+    def assert_gate(self, result, pq):
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        word = "pq " if pq else ""
+        self.assertEqual(result.stdout, f"gate-ok peer-gate {PEER_ID} {word}serve home={self.fake_home}\n")
+
+    def test_the_real_sshd_settings_are_read(self):
+        # Read-only: `sshd -G` prints this Mac's settings and opens no port.
+        try:
+            shown = subprocess.run([peers.SSHD_BIN, "-G"], capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.skipTest(f"sshd can't run: {exc}")
+        if shown.returncode != 0:
+            self.skipTest(f"sshd -G failed: {shown.stderr}")
+        # What it prints is this Mac's own choice; the test is that it is read right.
+        accepted = re.search(r"(?im)^pubkeyacceptedalgorithms (\S+)$", shown.stdout)
+        if accepted is None:
+            self.skipTest("sshd -G prints no PubkeyAcceptedAlgorithms")
+        self.assertIs(self.real_inbound(), peers.PQ_KEY_TYPE in accepted[1].split(","))
+        log = self.agentboard_home / "agentboard.log"
+        self.assertNotIn("sshd_config_unread", log.read_text() if log.exists() else "")
+
+    def test_both_sides_post_quantum(self):
+        sshd = self.both()
+        self.store(pq_public_key=self.own, pq_host_key=self.host_key(sshd))
+        self.assertTrue(peers.reconcile_trust())
+        self.assert_gate(sshd.call(), pq=True)
+        self.assertEqual(sshd.accepted(), ["MLDSA44-ED25519"])
+
+    def test_no_quiet_fall_back_to_the_ed25519_key(self):
+        sshd = self.serve("ed25519")
+        self.store(pq_public_key=self.own)
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.kind(sshd.call(capable=False)), "auth")
+        self.assertEqual(sshd.accepted(), [])
+
+    def test_a_mac_that_authorizes_only_the_ed25519_key(self):
+        sshd = self.serve("ed25519")
+        self.assert_gate(sshd.call(), pq=False)
+        self.assertEqual(sshd.accepted(), ["ED25519"])
+
+    def test_a_pinned_post_quantum_host_key_the_server_lacks(self):
+        sshd = self.serve("ed25519")
+        self.store(pq_host_key=sshd.public(sshd.keygen("another", peers.PQ_KEYGEN_TYPE)))
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.kind(sshd.call()), "host_key")
+
+    def test_a_v1_entry_and_a_server_with_both_host_keys(self):
+        self.assert_gate(self.both().call(), pq=False)
+
+    def test_an_interrupted_pairing_connects_before_and_after_the_repair(self):
+        sshd = self.both()
+        peers.authorize(PEER_ID, [self.own], False, str(sshd.stub))
+        self.assert_gate(sshd.call(), pq=True)
+        self.assertTrue(peers.reconcile_trust())
+        self.assert_gate(sshd.call(), pq=False)
+
+    def test_the_whole_switch(self):
+        from agentboard import peer_sync
+        sshd = self.both()
+        sync = peer_sync.PeerSync(spawner=lambda peer, argv: FakeProc(), wall=lambda: NOW,
+                                  min_line_secs=0, scan_windows=lambda: [])
+        sync.reload(force=True)
+        link = sync.links[PEER_ID]
+        line = export_line(pq={"key": self.own, "host_key": self.host_key(sshd), "old_key_windows": None})
+        # The peer's key is this Mac's own here, which is refused otherwise.
+        with mock.patch.object(peers, "own_pq_key", return_value=None):
+            self.assertTrue(sync.handle_line(link, line))
+        self.assertTrue(peers.reconcile_trust())
+        self.assert_gate(sshd.call(), pq=True)
+        self.assert_gate(sshd.call(capable=False), pq=False)
+        peers.confirm_pq_login(PEER_ID)
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.kind(sshd.call(capable=False)), "auth")
+        self.assert_gate(sshd.call(trial=True), pq=True)
+        peers.confirm_pq_host(PEER_ID, self.host_key(sshd))
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(peers.known_host_keys(PEER_ID), [self.host_key(sshd)])
+        self.assert_gate(sshd.call(), pq=True)
+
+    def test_a_pending_host_key_that_is_not_the_servers(self):
+        sshd = self.both()
+        other = sshd.public(sshd.keygen("another", peers.PQ_KEYGEN_TYPE))
+        self.store(pq_host_key=other, pq_host_pending=True)
+        self.assertTrue(peers.reconcile_trust())
+        self.assertEqual(self.kind(sshd.call(trial=True)), "host_key")
+        self.assert_gate(sshd.call(), pq=False)
+
+    def test_the_real_keygen_repairs_a_mismatched_public_file(self):
+        key = peers.ensure_pq_keypair()
+        private = peers.pq_key_path().read_bytes()
+        peers.pq_key_path().with_suffix(".pub").write_text(pq_key(9) + "\n")
+        self.assertEqual(peers.ensure_pq_keypair(), key)
+        self.assertEqual(peers.own_pq_key(), key)
+        self.assertEqual(peers.pq_key_path().read_bytes(), private)

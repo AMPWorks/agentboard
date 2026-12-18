@@ -98,9 +98,12 @@ CONFIG_KEYS = (
         "on this Mac, `public_key` and `host_key` its AgentBoard key and pinned ssh host key, "
         "`fingerprint` its pairing code's fingerprint when it was added, `dismissed_address` "
         "an address it advertised that you chose not to use, `alias` the name this Mac shows "
-        "for it (set here only; sync never changes it).",
+        "for it (set here only; sync never changes it). `pq_public_key` and `pq_host_key` are "
+        "its post-quantum keys, each with `…_pending` (stored but not yet seen to work), "
+        "`…_source` (`code` or `sync`) and `…_at` (when it took effect).",
         fields=("id", "name", "host", "user", "allow_open", "public_key", "host_key", "fingerprint",
-                "dismissed_address", "alias"),
+                "dismissed_address", "alias", "pq_public_key", "pq_key_pending", "pq_key_source",
+                "pq_key_at", "pq_host_key", "pq_host_pending", "pq_host_source", "pq_host_at"),
     ),
     ConfigKey(
         "peer_address", "string", "automatic",

@@ -9,6 +9,11 @@ exits is restarted with backoff (2 s doubling to 60 s). config.json is
 re-read when it changes, a lock keeps it to one instance, and it exits when
 its parent (the app) goes away or no peers are left.
 
+It also runs the receiving half of the switch to post-quantum keys: it
+stores the keys a peer sends (peers.accept_pq_keys), tries a new host key in
+a trial connection before relying on it, and keeps authorized_keys and
+known_hosts in step with config.json (peers.reconcile_trust).
+
 This and `refresh-links` are the only long-lived network users; `snapshot`
 only ever reads the files written here.
 """
@@ -24,6 +29,7 @@ from datetime import datetime, timezone
 
 from . import db
 from . import diag
+from . import peer_windows
 from . import peers
 
 BACKOFF_START_SECS = 2
@@ -37,6 +43,15 @@ EXIT_ALREADY_RUNNING = 3
 # lines that arrive faster are not queued: only the newest one waiting is
 # kept (see _Latest), and the board is never behind the peer by a backlog.
 MIN_LINE_SECS = 1.0
+# How often authorized_keys and known_hosts are checked against config.json
+# when nothing has changed (a changed config is acted on at once).
+RECONCILE_SECS = 900
+# After a trial of a new host key failed: how long to stay on the old pin.
+PQ_TRIAL_RETRY_SECS = 900
+# A connection whose lines have no `pq` object may be served by a gate
+# process from before that Mac's update: it is reopened this often, so the
+# gate installed there now answers.
+PQ_LEGACY_RECONNECT_SECS = 900
 TOO_LARGE = object()  # stands in for an oversized line in _Latest
 
 
@@ -87,6 +102,12 @@ _HOST_KEY_ERROR = "its ssh host key does not match the pinned one; remove and pa
 _UNREACHABLE_ERROR = "not reachable at this address (asleep, on another network, or the address is wrong)"
 # (needle in ssh's stderr, message, kind); kinds are peers.ERROR_KINDS.
 _SSH_ERRORS = (
+    ("no matching key exchange method found", "its ssh can't do post-quantum key exchange "
+     "(OpenSSH 10 or later is needed there; update macOS on that Mac)", "kex"),
+    ("Bad SSH2 KexAlgorithms", "this Mac's ssh can't do post-quantum key exchange "
+     "(OpenSSH 10 or later is needed; update macOS)", "kex"),
+    ("no matching host key type found", "its ssh no longer offers the pinned host key type; "
+     "copy its pairing code and add it here again", "host_key"),
     ("Host key verification failed", _HOST_KEY_ERROR, "host_key"),
     ("REMOTE HOST IDENTIFICATION HAS CHANGED", _HOST_KEY_ERROR, "host_key"),
     ("Permission denied", "this Mac is not authorized there; add this Mac's pairing code on it", "auth"),
@@ -99,18 +120,48 @@ _SSH_ERRORS = (
 )
 
 
+def last_line(text) -> str:
+    """The last non-empty line of ssh's stderr: at LogLevel=INFO the other
+    Mac's sshd Banner comes first, ahead of ssh's or the gate's message."""
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    return lines[-1] if lines else ""
+
+
 def _friendly_error(stderr_text):
     """(message, kind) for ssh's stderr; kind is None when no row matches."""
     text = (stderr_text or "").strip()
     for needle, message, kind in _SSH_ERRORS:
         if needle in text:
             return message, kind
-    return diag.tail_text(text, 200) or "the connection closed", None
+    return diag.tail_text(last_line(text), 200) or "the connection closed", None
 
 
 def default_spawner(peer, argv):
     return subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, start_new_session=True)
+
+
+def _terminate(proc):
+    if proc is None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=2)
+    except Exception:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+
+
+class _Conn:
+    """What one ssh connection was made from: set when it starts, and read by
+    its handler thread even after the link's peer was refreshed."""
+
+    def __init__(self, peer, trial, started, generation):
+        self.peer, self.trial, self.started = peer, trial, started
+        self.generation = generation
+        self.pq_present = None  # whether its latest accepted line had a `pq` object
 
 
 class Link:
@@ -135,17 +186,23 @@ class Link:
         self.handler = None
         self.last_stderr = ""
         self.lock = threading.Lock()
+        self.conn = None
+        # When the next trial of a pending post-quantum host key may start,
+        # and how the last one failed.
+        self.next_trial = 0.0
+        self.trial_error = None
 
     def identity(self):
         # The keys too: a peer paired again with new keys gets a new connection.
         return (self.peer["host"], self.peer["user"], self.peer["allow_open"],
-                self.peer.get("public_key"), self.peer.get("host_key"))
+                self.peer.get("public_key"), self.peer.get("host_key"),
+                self.peer.get("pq_public_key"), self.peer.get("pq_host_key"))
 
 
 class PeerSync:
     def __init__(self, home=None, spawner=None, clock=time.monotonic,
                  wall=lambda: datetime.now(timezone.utc), ssh_argv=None, once=False,
-                 min_line_secs=MIN_LINE_SECS, line_sleep=time.sleep):
+                 min_line_secs=MIN_LINE_SECS, line_sleep=time.sleep, scan_windows=None):
         self.home = home or db.home_dir()
         self.min_line_secs = min_line_secs
         self.line_sleep = line_sleep
@@ -158,8 +215,13 @@ class PeerSync:
         self.done_once = set()
         if ssh_argv is None:
             from . import peer_cli
-            ssh_argv = lambda peer: peer_cli.ssh_argv(peer, "serve", home=self.home)
+            ssh_argv = lambda peer, **kw: peer_cli.ssh_argv(peer, "serve", home=self.home, **kw)
         self.ssh_argv = ssh_argv
+        self.scan_windows = scan_windows or peer_windows.ssh_windows
+        self.next_scan = 0.0
+        self.key_ready = False
+        self.next_reconcile = 0.0
+        self.reconciled = False
 
     # -- config --------------------------------------------------------------
 
@@ -175,6 +237,7 @@ class PeerSync:
         if not force and sig == self.config_sig:
             return
         self.config_sig = sig
+        self.next_reconcile = self.clock()
         wanted = {p["id"]: p for p in peers.configured_peers(peers.load_config(self.home))}
         for peer_id in list(self.links):
             link = self.links[peer_id]
@@ -196,6 +259,118 @@ class PeerSync:
             else:
                 self.links[peer_id] = Link(peer)
         diag.debug("peer_sync", "config", peers=len(self.links))
+
+    # -- keys ------------------------------------------------------------------
+
+    def _reconcile(self):
+        """After a config change, every RECONCILE_SECS, and sooner while the
+        last try couldn't finish. This Mac's own key comes first, once the
+        capability is known, so the first connection already offers it."""
+        if self.clock() < self.next_reconcile:
+            return
+        if not self.key_ready and (capable := peers.pq_capable()) is not None:
+            # A failed ssh-keygen is tried again on the next run.
+            self.key_ready = peers.ensure_pq_keypair(self.home) is not None or not capable
+        self.reconciled = peers.reconcile_trust(self.home)
+        self.next_reconcile = self.clock() + (RECONCILE_SECS if self.reconciled
+                                              else BACKOFF_MAX_SECS)
+
+    def _pinned(self, peer):
+        """known_hosts holds exactly that Mac's post-quantum host key."""
+        return peer["pq_host_key"] in peers.known_host_keys(peer["id"], self.home)
+
+    def _may_start(self, link):
+        """Not while known_hosts lacks the one host key the argv would name:
+        ssh would refuse the Mac as unknown. A pending key never holds a
+        connection back, since the Ed25519 pin still counts."""
+        peer = link.peer
+        return (not peer["pq_host_key"] or peer["pq_host_pending"]
+                or peers.pq_capable() is not True or self._pinned(peer))
+
+    def _trial_due(self, link):
+        peer = link.peer
+        return (not self.once and peer["pq_host_pending"] and self.clock() >= link.next_trial
+                and peers.pq_capable() is True and self._pinned(peer))
+
+    def _must_reopen(self, link):
+        """Why a healthy connection is ended to start another at once: to try
+        a pending host key, or to reach a gate newer than the one serving."""
+        conn = link.conn
+        if self.once or conn is None or not link.connection_lines:
+            return None
+        if not conn.trial and self._trial_due(link):
+            return "trial"
+        if (conn.pq_present is False and self.clock() - conn.started >= PQ_LEGACY_RECONNECT_SECS
+                and peers.pq_capable() is True):
+            return "old_gate"
+        return None
+
+    def _reopen(self, link, reason):
+        """End the connection without calling it an outage: no `offline`
+        status, no backoff."""
+        with link.lock:
+            link.generation += 1
+        proc, link.proc = link.proc, None
+        _terminate(proc)
+        link.next_attempt = self.clock()
+        diag.debug("peer_sync", "reopen", peer=link.peer["id"], reason=reason)
+
+    def _take_pq(self, link, conn, data):
+        """Act on the post-quantum keys of an accepted line; the cache's `pq`.
+        Returns None for a line of a connection that is no longer current."""
+        peer_id = conn.peer["id"]
+        with link.lock:
+            if link.closed or conn.generation != link.generation:
+                return None
+        conn.pq_present = data["pq_present"]
+        if conn.trial and link.peer["pq_host_pending"] and peers.confirm_pq_host(
+                peer_id, conn.peer["pq_host_key"], self.home):
+            link.trial_error = None
+        result = peers.accept_pq_keys(conn.peer, {**data["pq"], "invalid": data["pq_invalid"]},
+                                      self.home, capable=peers.pq_capable())
+        return {**result, "host_trial_error": link.trial_error}
+
+    def _key_windows(self, link, data, stamp):
+        """The peer's count of windows open there on this Mac's old key, and
+        when it first gave one (peer_windows.old_windows)."""
+        if not data["pq_present"]:
+            return {}
+        count = data["pq"]["old_key_windows"]
+        if count is None:
+            return {"old_key_windows": None, "old_key_since": None}
+        cache = peers.read_cache(link.peer["id"], self.home) or {}
+        # Whole seconds, as ps gives a window's start.
+        return {"old_key_windows": count,
+                "old_key_since": cache.get("old_key_since") or stamp[:19] + "Z"}
+
+    def _scan_old_windows(self):
+        """Refresh each cache's `old_windows`; one ps for all Macs, and none
+        when no Mac can have an old window."""
+        if self.clock() < self.next_scan:
+            return
+        self.next_scan = self.clock() + peer_windows.SCAN_SECS
+        capable = peers.pq_capable()
+        wanted = []
+        for link in self.links.values():
+            cache = peers.read_cache(link.peer["id"], self.home)
+            if cache is None:
+                continue
+            count = cache.get("old_key_windows")
+            count = count if type(count) is int and count > 0 else 0
+            if (count or cache.get("old_windows")
+                    or (link.peer["pq_host_key"] and not link.peer["pq_host_pending"])):
+                wanted.append((link, cache, count))
+        if not wanted:
+            return
+        windows = self.scan_windows()
+        if windows is None:
+            return  # the last list stays
+        for link, cache, count in wanted:
+            found = peer_windows.old_windows(windows, link.peer, capable, count,
+                                             cache.get("old_key_since"))
+            # Every cache write refreshes the app, so only for a change.
+            if found != (cache.get("old_windows") or []):
+                self._write(link, old_windows=found)
 
     # -- cache writes ----------------------------------------------------------
 
@@ -252,6 +427,12 @@ class PeerSync:
             diag.warn("peer_sync", "line_rejected", peer=peer_id, reason="machine mismatch")
             self._rejected(link, "machine mismatch", generation=generation)
             return False
+        conn = link.conn or _Conn(link.peer, False, self.clock(), link.generation)
+        if generation is not None and conn.generation != generation:
+            return False
+        pq = self._take_pq(link, conn, data)
+        if pq is None:
+            return False
         now = self.wall()
         generated = peers.parse_ts(data["generated_at"])
         skew = round((generated - now).total_seconds(), 1) if generated else None
@@ -264,9 +445,12 @@ class PeerSync:
         self._write(link, generation, status="online", error=None, error_kind=None,
                     suggested_address=suggested, received_at=stamp, last_seen_at=stamp,
                     generated_at=data["generated_at"], clock_skew_secs=skew,
-                    machine=data["machine"], share=data["share"], sessions=data["sessions"])
+                    machine=data["machine"], share=data["share"], sessions=data["sessions"],
+                    pq=pq, **self._key_windows(link, data, stamp))
         link.lines += 1
-        link.connection_lines += 1
+        with link.lock:
+            if conn.generation == link.generation:  # else it counts for no connection
+                link.connection_lines += 1
         if self.once:
             self.done_once.add(peer_id)
         return True
@@ -333,8 +517,9 @@ class PeerSync:
 
     def _start(self, link):
         from . import peer_cli
+        peer, trial = link.peer, self._trial_due(link)
         try:
-            argv = self.ssh_argv(link.peer)
+            argv = self.ssh_argv(peer, trial=True) if trial else self.ssh_argv(peer)
         except peer_cli.PeerUnavailable as exc:
             self._failed(link, str(exc), kind=None)
             return
@@ -348,13 +533,15 @@ class PeerSync:
         with link.lock:
             link.generation += 1
             generation = link.generation
+            link.conn = _Conn(peer, trial, self.clock(), generation)
         box = _Latest(keep_all=not self.min_line_secs)
         link.proc = proc
         link.reader = threading.Thread(target=self._read, args=(link, proc, box), daemon=True)
         link.handler = threading.Thread(target=self._handle, args=(link, box, generation), daemon=True)
         link.reader.start()
         link.handler.start()
-        diag.debug("peer_sync", "connect", peer=link.peer["id"], host=link.peer["host"])
+        diag.debug("peer_sync", "connect", peer=link.peer["id"], host=link.peer["host"],
+                   trial=trial or None)
 
     def _failed(self, link, error, kind=None):
         link.proc = None
@@ -388,34 +575,45 @@ class PeerSync:
             error = "the connection closed"
         diag.debug("peer_sync", "exit", peer=link.peer["id"], rc=rc,
                    stderr=diag.tail_text(link.last_stderr, STDERR_TAIL) or None)
+        if link.conn is not None and link.conn.trial and not link.connection_lines:
+            self._trial_failed(link, error, kind)
+            return
         self._failed(link, error, kind)
+
+    def _trial_failed(self, link, error, kind):
+        """A trial that ended before its first line is no outage: go on with
+        the Ed25519 pin at once, and try again later."""
+        link.proc = link.reader = link.handler = None
+        link.trial_error = kind or "failed"
+        link.next_trial = self.clock() + PQ_TRIAL_RETRY_SECS
+        link.next_attempt = self.clock()
+        diag.info("peer_sync", "pq_host_trial_failed", peer=link.peer["id"], error=error)
+        cache = peers.read_cache(link.peer["id"], self.home) or {}
+        pq = cache.get("pq") if isinstance(cache.get("pq"), dict) else {}
+        self._write(link, pq={**pq, "host_trial_error": link.trial_error})
 
     def _stop(self, link):
         with link.lock:
             link.closed = True
-        proc = link.proc
-        link.proc = None
-        if proc is None:
-            return
-        try:
-            proc.terminate()
-            proc.wait(timeout=2)
-        except Exception:
-            try:
-                proc.kill()
-            except Exception:
-                pass
+        proc, link.proc = link.proc, None
+        _terminate(proc)
 
     def tick(self):
         self.reload()
-        now = self.clock()
+        self._reconcile()
         for link in list(self.links.values()):
             if link.proc is not None:
                 self._reap(link)
-            if link.proc is None and now >= link.next_attempt:
+            if link.proc is not None and (reason := self._must_reopen(link)):
+                self._reopen(link, reason)
+            if link.proc is None and self.clock() >= link.next_attempt:
                 if self.once and link.peer["id"] in self.done_once:
                     continue
-                self._start(link)
+                if self._may_start(link):
+                    self._start(link)
+                elif self.once:  # `--once` has no later tick to wait for
+                    self._failed(link, "its pinned ssh host key couldn't be saved on this Mac")
+        self._scan_old_windows()
 
     def stop_all(self):
         for link in self.links.values():

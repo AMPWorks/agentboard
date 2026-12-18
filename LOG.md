@@ -1307,3 +1307,43 @@ characters, so a prefix of 20 or more characters also matches.
 
 The trade-off: with the key on, a `/rename` to a name the session already had doesn't pin it.
 Titles are remembered even with the key off, so turning it on also works for sessions already open.
+
+## 2026-12-16 09:26:37 UTC — Peer sync goes post-quantum: one key exchange, and keys that switch by themselves
+
+Every ssh call between paired Macs now names exactly one key exchange, `mlkem768x25519-sha256`.
+OpenSSH's default order prefers it already, but a default is a preference: a server without it
+would quietly get a classical exchange, and recorded traffic is what a later quantum computer
+reads. The pin turns that into an error of its own kind (`kex`). Naming it needed
+`LogLevel=INFO`: at `ERROR`, ssh exits 255 and prints nothing when negotiation fails. `INFO` also
+lets the server's banner through, so an unrecognised error is now its last line only. Terminal
+windows keep `ERROR`. The accepting side is not pinned, since sshd's settings are the Mac's.
+
+Login and host keys move to `ssh-mldsa44-ed25519`. Whether a Mac can use the type is asked by its
+exact name in `ssh -Q key`, because the earlier experimental type differs only in its suffix, and
+a probe that gives no answer changes no trust. The side that accepts a key enforces its type: once
+a new key is confirmed, the old one is gone from `authorized_keys` or `known_hosts`, so nothing
+the other Mac offers brings it back. The exception is on the accepting Mac: when its own ssh or
+sshd settings say no to the type, it goes back to the Ed25519 key and logs `pq_ed25519_again` once
+per change. Keeping a key it can't use would only lock the other Mac out.
+
+Macs already paired switch on their own. Each sends its new public keys in the sync stream the
+other already pulls; the receiver stores them as pending and drops the Ed25519 key only after
+proof: a login through the line whose forced command carries the word `pq`, and a trial
+connection that accepts only the new host key. A stored post-quantum key is never replaced except
+by a pairing code, and a login key that some other `authorized_keys` line holds is refused: sshd uses
+the first line that matches, so the paired Mac's line would take over the owner's own logins. The
+stated limit is that the switch trusts the Ed25519 keys being replaced, so it
+guards against later attacks and not against a compromise that already happened. Requiring every
+pair to exchange codes again would avoid that; the fingerprints in Settings and the manual route
+are there for who wants it. Open windows are left running, and a notice names the ones still on
+the old key, because ending a resumed session would end its work.
+
+Measured with OpenSSH 10.6 before building: the final key type's public blob is 1371 bytes; a
+stock macOS sshd accepts it and serves such a host key, though macOS had not made one; unknown key
+types ahead of a good line are skipped in both files; two pinned host keys under one alias verify
+independently; and an `ssh-keyscan` cut short can be told from a complete one that lacks the key.
+
+Turning "allow opening" off asks none of these checks. It writes config.json, which the gate reads,
+and then only takes the `pty` option off the existing lines (a line edited to have no `restrict` gets
+`no-pty`, since sshd allows a terminal by default); a change that removes access must not
+wait for a probe.

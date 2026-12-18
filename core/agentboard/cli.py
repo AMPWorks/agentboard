@@ -3932,7 +3932,7 @@ def cmd_peer_sync(args):
 
 def cmd_peer_gate(args):
     from . import peer_gate
-    return peer_gate.run(args.peer_id)
+    return peer_gate.run(args.peer_id, via=args.via)
 
 
 # -- logs -------------------------------------------------------------------------
@@ -4320,6 +4320,9 @@ def build_parser():
 
     p = sub.add_parser("peer-gate", help="the forced command a paired Mac's key runs (reads SSH_ORIGINAL_COMMAND)")
     p.add_argument("peer_id")
+    # No metavar: peers.gate_takes_pq looks for `{pq}` in this command's --help.
+    p.add_argument("via", nargs="?", choices=("pq",),
+                   help="written by AgentBoard on the line of a post-quantum key")
     p.set_defaults(func=cmd_peer_gate)
 
     p = sub.add_parser("logs", help="print the diagnostic log (agentboard.log.1 + agentboard.log)")
