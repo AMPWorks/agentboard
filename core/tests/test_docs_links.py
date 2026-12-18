@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """The repo's markdown links, anchors and images stay valid.
 
 Stdlib only. Over README.md, SPEC.md, CLAUDE.md, LOG.md and `docs/**/*.md`:

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 AMP Works, LLC
+// SPDX-License-Identifier: Apache-2.0
+
 import Foundation
 
 /// A parsed search query, shared by the menu bar popover and the dashboard

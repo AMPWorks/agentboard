@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Is a Screen Sharing connection with a paired Mac live right now?
 
 Used only at click time by `focus --machine` (peer_cli), never by

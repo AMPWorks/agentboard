@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Peer sync: identity, config, pairing, authorized_keys, export, gate, sync, merge.
 
 Every test runs under AgentBoardTestCase's temp HOME and AGENTBOARD_HOME,

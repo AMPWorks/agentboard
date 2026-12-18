@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """The app tests never use a real UserDefaults suite.
 
 `UserDefaults(suiteName:)` leaves a plist in ~/Library/Preferences on every

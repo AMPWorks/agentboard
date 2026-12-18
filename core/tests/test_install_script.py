@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Exercises scripts/install.sh and scripts/uninstall.sh in isolation.
 
 Stubs pgrep/ps/kill/sleep via a shadowed PATH so this never looks at (let
@@ -2746,6 +2749,7 @@ esac''')
         (co / "core" / "bin" / "agentboard").write_text(
             "#!/usr/bin/env python3\n_BAKED_AGENTBOARD_HOME = None\n")
         (co / "core" / "agentboard" / "__init__.py").write_text("")
+        (co / "LICENSE").write_text("stub licence\n")
         return co
 
     def run_script(self, co, name, *args, merge=False, **extra_env):
@@ -3421,6 +3425,21 @@ class BuildAppQuietTests(unittest.TestCase):
         self.assertIn("Build complete!", text)
         self.assertIn("==> ad-hoc codesign", text)
         self.assertTrue((co / "app" / "build" / "AgentBoard.app" / "Contents" / "Info.plist").is_file())
+
+    def test_bundle_carries_the_licence_and_notice(self):
+        tc = _FakeToolchain(_tmpdir(self, "agentboard-buildapp-quiet-"), working=("MacOSX27.0.sdk",))
+        co, _ = self._setup(tc)
+        res = co / "app" / "build" / "AgentBoard.app" / "Contents" / "Resources"
+        r = tc.run_script(co, "build-app.sh", "--no-install", merge=True)
+        self.assertEqual((r.returncode, r.stdout), (0, "built app/build/AgentBoard.app\n"))
+        self.assertEqual((res / "LICENSE").read_text(), "stub licence\n")
+        self.assertFalse((res / "NOTICE").exists(), "no NOTICE in the checkout, none bundled")
+        (co / "NOTICE").write_text("stub notice\n")
+        r = tc.run_script(co, "build-app.sh", "--no-install", merge=True)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual((res / "NOTICE").read_text(), "stub notice\n")
+        info = (res.parent / "Info.plist").read_text()
+        self.assertIn("<string>Copyright 2026 AMP Works, LLC.", info)
 
     def test_fallback_note_plus_one_line(self):
         tc = _clt27(self)

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Claude desktop app sessions: the store lookup and `focus` opening them there.
 
 Every id and path here is made up; the desktop store lives under the fake

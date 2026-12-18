@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 AMP Works, LLC
+// SPDX-License-Identifier: Apache-2.0
+
 import SwiftUI
 
 /// One severity-coloured line under the popover's search bar and at the top

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Peer sync between the user's own Macs: identity, config, pairing, export, merge.
 
 Each install has a random machine id (`machine.json`) and an ed25519 key

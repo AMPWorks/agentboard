@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Layered Claude settings: claude-skills' bin/build-settings.py.
 
 On a layered machine ~/.claude/settings.json is generated from

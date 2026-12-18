@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Which terminal windows are on screen: the check behind `agentboard focus`.
 
 A focus AppleScript can select the right tab and bring the terminal app to

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 AMP Works, LLC
+// SPDX-License-Identifier: Apache-2.0
+
 import SwiftUI
 
 /// The plan-usage gauge (popover footer, dashboard sidebar): one line per

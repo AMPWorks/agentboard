@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Example AgentBoard provider: finds ticket refs in git commit trailers.
 
 Not tied to any specific team or ticket system. Reads the open sessions as a

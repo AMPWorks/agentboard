@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 AMP Works, LLC
+// SPDX-License-Identifier: Apache-2.0
+
 import SwiftUI
 
 /// Settings → General: Appearance, and the General section (Launch at

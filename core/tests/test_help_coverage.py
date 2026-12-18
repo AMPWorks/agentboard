@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Keeps the in-app guide, docs/REFERENCE.md and the code in step.
 
 - Every config.json key core reads is registered in `config_keys.py`, and

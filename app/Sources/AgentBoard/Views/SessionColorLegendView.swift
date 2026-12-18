@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 AMP Works, LLC
+// SPDX-License-Identifier: Apache-2.0
+
 import SwiftUI
 
 /// Compact color key for the row state dots, shown in the dashboard sidebar.

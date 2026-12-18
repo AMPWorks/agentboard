@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """scripts/capture_scenarios.py: the popover screenshot fixture generator.
 
 The app decodes snapshots leniently, so a fixture missing a key would only

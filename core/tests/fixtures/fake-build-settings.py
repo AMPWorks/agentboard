@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """A stand-in for claude-skills' bin/build-settings.py (behaviour as of
 claude-skills commit fa06353), with only the interface AgentBoard uses:
 

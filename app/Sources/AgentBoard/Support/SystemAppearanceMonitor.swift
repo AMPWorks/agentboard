@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 AMP Works, LLC
+// SPDX-License-Identifier: Apache-2.0
+
 import AppKit
 
 /// Tracks whether the *system* (and so the menu bar) is in Dark Mode.

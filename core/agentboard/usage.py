@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Plan usage sources: the snapshot's `usage` list.
 
 A usage source is anything that knows how much of a plan or spend limit an

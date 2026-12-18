@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Retained notes: the few final messages worth keeping across sessions.
 
 Stdlib only, and no import of `links` or `diag`: `hook.py` imports this

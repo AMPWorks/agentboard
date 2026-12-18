@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 # Removes everything install.sh added: hooks, the app, and (opt-in) the data dir.
 # Leaves everything else alone: other hooks in settings.json/hooks.json stay, and a hooks
 # file is only written back from install-hooks' backup when that reproduces it exactly.

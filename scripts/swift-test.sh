@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 # Runs the app's Swift Testing suite (`swift test` in app/) with whatever
 # flags this toolchain needs, quietly: one summary line on success; on
 # failure the failing lines plus the path to the full log.

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 AMP Works, LLC
+// SPDX-License-Identifier: Apache-2.0
+
 /// What a session row's update badge (the speech bubble with the open-update
 /// count) opens: the dashboard on that session, scrolled to one note.
 enum SessionNoteTarget {

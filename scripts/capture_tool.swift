@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 AMP Works, LLC
+// SPDX-License-Identifier: Apache-2.0
+
 // Helper for scripts/capture-popover.sh, compiled on demand into app/build/.
 //
 //   capture-tool click X Y   left-click at a global point (top-left origin),

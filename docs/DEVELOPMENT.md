@@ -38,6 +38,16 @@ none of them ever read or write the real `~/Library/Application Support/AgentBoa
 scripts as a subprocess also put a `python3` stub on `PATH` that execs the suite's own
 interpreter, so the shim's `#!/usr/bin/env python3` can't drift to a different one.
 
+`core/tests/test_copyright_headers.py` checks that every tracked `.py`, `.sh` and `.swift` file,
+and every script with a `#!` line, carries the `SPDX-FileCopyrightText` and
+`SPDX-License-Identifier` lines named in `.copyright.toml` within its first 30 lines, and that
+every file matching its `annotate` globs (images, `.jsonl`) is listed in `REUSE.toml` (re-run
+`copyright-audit.py apply` after adding one). Set
+`AGENTBOARD_COPYRIGHT_AUDIT` to the path of the owner's `copyright-audit.py` to also run its full
+`check` (stale headers, the managed `REUSE.toml` block, uncovered files); without it that test is
+skipped. CI (`.github/workflows/reuse.yml`) runs `reuse lint` on every pull request and push to
+`main`; it checks that every file has copyright and licence information, not the owner string.
+
 The app has a Swift Testing target (`app/Tests/AgentBoardTests`; Swift Testing because the
 Command Line Tools ship no XCTest). Run it with:
 

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Every control in the app's views carries a tooltip.
 
 A heuristic lint over the Swift sources in `app/Sources/AgentBoard/Views`

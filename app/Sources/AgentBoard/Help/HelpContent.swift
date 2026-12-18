@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 AMP Works, LLC
+// SPDX-License-Identifier: Apache-2.0
+
 import Foundation
 
 /// The in-app guide, topic by topic. It mirrors docs/REFERENCE.md: when a behavior,

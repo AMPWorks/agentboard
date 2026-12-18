@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Generic link/status integrations: no built-in knowledge of any specific
 ticket system, team or host. Everything environment-specific comes in
 through `agentboard link`/`status`, the inbox drop directory, provider

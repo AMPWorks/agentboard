@@ -1347,3 +1347,23 @@ Turning "allow opening" off asks none of these checks. It writes config.json, wh
 and then only takes the `pty` option off the existing lines (a line edited to have no `restrict` gets
 `no-pty`, since sshd allows a terminal by default); a change that removes access must not
 wait for a probe.
+
+## 2026-12-16 08:42:40 UTC — Relicensed under Apache-2.0, with SPDX headers and a REUSE check
+
+AgentBoard moves from MIT to Apache-2.0 with a NOTICE, and every copyright statement now names
+the legal owner, AMP Works, LLC, rather than a trade name. Copies obtained under MIT stay under
+MIT. `.copyright.toml` holds the owner string, year and licence id; an external audit tool reads
+it to stamp and check headers, and is never vendored here. Every code file, the extensionless
+shebang scripts included, starts with two SPDX lines (after the shebang, and after
+`// swift-tools-version` in `Package.swift`, which SwiftPM needs first). Files that cannot carry
+a header (images, the JSONL fixture, Markdown, JSON, NOTICE) are covered by `REUSE.toml`, whose
+managed block the tool regenerates. The header commit holds only generated output, so a branch
+that conflicts with it drops it and re-runs the tool rather than resolving line 1 of every file.
+
+`test_copyright_headers` enforces the owner string and licence id locally with the standard
+library alone, matching the config's exclude globs the way the tool does; it runs the tool's own
+check only when an environment variable points at it, so no machine path lives in the repo. The
+repository's first GitHub workflow runs `reuse lint` on pull requests and pushes to `main`, with
+both actions pinned to commit SHAs and read-only permissions; it proves coverage, not ownership.
+The app bundle's copyright string now names the owner and licence, and `build-app.sh` copies
+LICENSE and NOTICE into its Resources.

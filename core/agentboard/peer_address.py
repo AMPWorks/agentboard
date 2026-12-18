@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """The addresses other Macs could reach this one at, for its pairing code.
 
 `candidates()` lists them in default-preference order: a name or address

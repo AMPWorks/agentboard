@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Diagnostic log: one size-capped, append-only text file under AGENTBOARD_HOME.
 
 Every line is ``<utc-iso> <LEVEL> <component>.<event> key=value ...`` so the

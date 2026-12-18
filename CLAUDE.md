@@ -140,6 +140,7 @@ pass text it receives to a shell.
 - Every new control (`Button`, `Toggle`, `Picker`, `Menu`, `TextField`, `SecureField`, `SwiftUI.Link`)
   gets a `.help("what it does")` tooltip, or `// no-tooltip: <reason>` on its line;
   `core/tests/test_app_tooltips.py` enforces it.
+- New code files start with the two SPDX lines from `.copyright.toml` (after any shebang; its year stays 2026, the first year, in every file, NOTICE and the bundle string); `test_copyright_headers` enforces it. A new image or `.jsonl` needs `copyright-audit.py apply` to list it in `REUSE.toml`, or the test and CI's `reuse lint` fail.
 - Snapshot JSON: adding fields is safe (the Swift model decodes leniently and defaults missing
   ones). Removing or renaming a field breaks the app.
 - Docs: README.md is the user overview, the reference is docs/REFERENCE.md and testing is

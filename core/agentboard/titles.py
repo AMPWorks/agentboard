@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Session titles that follow the work.
 
 Claude Code writes a session's `ai-title` once and then repeats it, so a

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 # Captures the menu bar popover in many states (scripts/capture_scenarios.py)
 # by running the built app on generated fixtures and screenshotting its
 # panel. Quiet: one summary line on success; on failure what failed plus
