@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 AMP Works, LLC
+// SPDX-License-Identifier: Apache-2.0
+
 import Foundation
 
 /// What a session row shows as its title, in one place so the popover, the

@@ -300,4 +300,8 @@ Details: [Diagnostics](docs/REFERENCE.md#diagnostics) and [Help](docs/REFERENCE.
 
 ## License
 
-MIT; see [LICENSE](LICENSE).
+Copyright 2026 AMP Works, LLC. Licensed under the Apache License, Version 2.0; see
+[LICENSE](LICENSE) and [NOTICE](NOTICE). Copies obtained while the project was under the MIT
+licence stay under MIT. Each source file starts with `SPDX-FileCopyrightText` and
+`SPDX-License-Identifier` lines, and the repository follows the [REUSE](https://reuse.software/)
+specification (`REUSE.toml` covers the files that cannot carry a header).

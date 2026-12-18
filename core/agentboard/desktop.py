@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Claude desktop app sessions: recognising them and opening them there.
 
 The Claude desktop app runs Claude Code itself, with

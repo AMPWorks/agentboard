@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """AgentBoard core: local dashboard state for Claude Code and Codex CLI sessions."""
 
 import sys

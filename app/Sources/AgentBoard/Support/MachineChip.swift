@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 AMP Works, LLC
+// SPDX-License-Identifier: Apache-2.0
+
 import Foundation
 
 /// The short label on a Mac's chip (a rounded square, against the round

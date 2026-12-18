@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """`agentboard focus` across desktops (Spaces): the window probe helpers in
 spaces.py and how cmd_focus turns "the script matched, but is the window on
 screen?" into an outcome, a log line and an exit code.

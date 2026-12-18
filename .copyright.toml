@@ -1,0 +1,11 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
+# Read by copyright-audit.py (check|apply) and core/tests/test_copyright_headers.py.
+owner = "AMP Works, LLC"
+year = "2026"
+license = "Apache-2.0"
+previous_owners = ["AMPWorks Studios"]
+exclude = []
+# Files that cannot carry a header: listed by name in REUSE.toml's managed block.
+annotate = ["**/*.png", "**/*.jsonl", "NOTICE"]

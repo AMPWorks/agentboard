@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Screen Sharing connection detection (screen_link). All addresses are
 documentation or VPN-range examples; no command really runs."""
 

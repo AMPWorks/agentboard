@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 AMP Works, LLC
+// SPDX-License-Identifier: Apache-2.0
+
 import Foundation
 
 /// The order of what a session row shows, kept out of `SessionRowView` so

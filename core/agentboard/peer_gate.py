@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """`agentboard peer-gate <peer_id>`: the forced command a paired Mac's key runs.
 
 sshd runs it for every connection made with that key (authorized_keys

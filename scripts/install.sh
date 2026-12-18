@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 # One-shot setup: build+install the app, install hooks, backfill history.
 # Safe to re-run (idempotent) to pick up an upgrade.
 set -euo pipefail

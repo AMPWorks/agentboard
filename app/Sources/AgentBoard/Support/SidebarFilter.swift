@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 AMP Works, LLC
+// SPDX-License-Identifier: Apache-2.0
+
 /// A dashboard sidebar row. "All" needs a tag of its own: SwiftUI's macOS
 /// `List` reads a `nil` selection as "nothing selected", so a row tagged
 /// `nil` can never be clicked back into.

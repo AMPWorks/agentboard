@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """The popover backdrop stays applied where the fix put it.
 
 `PopoverBackdropTests` covers only the pure opacity rule; dropping a

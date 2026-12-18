@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Stdlib-only helpers for tests that read the app's Swift sources as text.
 
 These are heuristics, not a Swift parser: comments and string literals are

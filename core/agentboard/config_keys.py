@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Every `config.json` key core reads, in one registry.
 
 `config.json` lives in the data directory (`$AGENTBOARD_HOME`, see

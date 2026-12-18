@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """`agentboard peer-sync`: pull every paired Mac's export over ssh.
 
 One ssh child per configured peer runs that peer's `peer-gate serve` and

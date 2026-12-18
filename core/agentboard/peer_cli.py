@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """`agentboard peers`, `peer-open` and the `--machine` branch of focus/resume/mark.
 
 These are the only commands besides `refresh-links` and `peer-sync` that may

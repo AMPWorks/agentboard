@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -378,6 +381,10 @@ mkdir -p "$APP_BUNDLE/Contents/Resources/Fixtures"
 
 run_step cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/AgentBoard"
 run_step cp "$APP_DIR/Fixtures/snapshot.json" "$APP_BUNDLE/Contents/Resources/Fixtures/snapshot.json"
+run_step cp "$ROOT_DIR/LICENSE" "$APP_BUNDLE/Contents/Resources/LICENSE"
+if [[ -f "$ROOT_DIR/NOTICE" ]]; then
+  run_step cp "$ROOT_DIR/NOTICE" "$APP_BUNDLE/Contents/Resources/NOTICE"
+fi
 
 if [[ -d "$CORE_DIR/bin" && -d "$CORE_DIR/agentboard" ]]; then
   say "==> bundling core/ CLI into Resources/core"
@@ -421,7 +428,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
     <key>NSAppleEventsUsageDescription</key>
     <string>AgentBoard's CLI uses AppleScript (osascript) to focus the iTerm2 or Terminal tab running a selected Claude Code or Codex session.</string>
     <key>NSHumanReadableCopyright</key>
-    <string>Local-only, not distributed.</string>
+    <string>Copyright 2026 AMP Works, LLC. Licensed under the Apache License, Version 2.0.</string>
 </dict>
 </plist>
 PLIST

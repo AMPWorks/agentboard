@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Popover screenshot scenarios for scripts/capture-popover.sh.
 
 Writes one snapshot fixture per scenario into OUT_DIR, every timestamp

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Keeps the app's plain-words reason tables in step with the hook.
 
 `SessionDisplay.swift` rewrites raw `waiting_reason` values the hook stores

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Hook entrypoint: records Claude Code / Codex lifecycle events.
 
 Contract: read a JSON payload from stdin, print nothing to stdout, always

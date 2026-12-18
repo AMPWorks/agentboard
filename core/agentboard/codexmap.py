@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Map a Codex session to its real TUI process.
 
 Codex 0.160+ runs hooks behind the shared app-server-daemon (see

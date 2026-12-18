@@ -1,4 +1,7 @@
 // swift-tools-version:6.0
+// SPDX-FileCopyrightText: 2026 AMP Works, LLC
+// SPDX-License-Identifier: Apache-2.0
+
 import PackageDescription
 
 let package = Package(
