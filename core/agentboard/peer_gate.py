@@ -1,7 +1,8 @@
 """`agentboard peer-gate <peer_id>`: the forced command a paired Mac's key runs.
 
 sshd runs it for every connection made with that key (authorized_keys
-`command="... peer-gate <id>"`), with what the client asked for in
+`command="... peer-gate <id>"`, ending in ` pq` on the line of a Mac's
+post-quantum key, which is how the gate knows that key logged in), with what the client asked for in
 `SSH_ORIGINAL_COMMAND`. Only a fixed verb list is accepted, every argument
 is checked against a strict pattern and against this Mac's own database,
 and no text from the client ever reaches a shell:
@@ -12,7 +13,9 @@ and no text from the client ever reaches a shell:
     resume <tool> <id>                  exec the session's resume command (ended sessions only)
     focus <tool> <id>                   bring the session's tab forward on this Mac
 
-attach, resume and focus need the peer's "allow opening" switch on.
+attach, resume and focus need the peer's "allow opening" switch on. Nothing
+the client sends is ever stored: a peer's keys are learned only over a
+connection this Mac opened itself (peers.accept_pq_keys).
 """
 
 import argparse
@@ -27,6 +30,7 @@ import time
 
 from . import db
 from . import diag
+from . import peer_windows
 from . import peers
 
 VERBS = ("serve", "mark", "attach", "resume", "focus")
@@ -159,13 +163,15 @@ def _stdin_closed(stdin, timeout, sleep=time.sleep, clock=time.monotonic):
 
 
 def serve(peer, out=None, stdin=None, clock=time.monotonic, wait=None, max_lines=None,
-          build=None, detect=None):
+          build=None, detect=None, via=None, own_keys=None, count_windows=None):
     """Stream exports to `out`: one line now, one whenever the board changes
     (checked every POLL_SECS, so at most one a second), and a heartbeat
     (the full export again) every peers.HEARTBEAT_SECS, which also carries
     time-driven state changes. Returns 0 when the client goes away or the
     peer is no longer paired (`build` returns None). `detect(config)` returns
-    the advertised address (tests pass a fake)."""
+    the advertised address (tests pass a fake), `own_keys()` this Mac's
+    post-quantum keys, `count_windows(peer_id)` the windows that peer has
+    open here on its old key. `via` is the forced command's last word."""
     out = out or sys.stdout
     stdin = stdin if stdin is not None else sys.stdin
     wait = wait or (lambda: _stdin_closed(stdin, POLL_SECS))
@@ -190,6 +196,46 @@ def serve(peer, out=None, stdin=None, clock=time.monotonic, wait=None, max_lines
             address_cache["at"] = now
         return address_cache["value"]
 
+    own_keys = own_keys or (lambda: peers.own_pq_keys(home))
+    count_windows = count_windows or peer_windows.count_old_gates
+    pq_cache = {"at": None, "key": None, "host_key": None}
+    count_cache = {"at": None, "value": None}
+    # Not started by the `pq` line, and that line not there yet: the peer had
+    # no chance to log in with its new key, so the stream ends once when the
+    # line appears and its next connection can. If the line was there
+    # already, it can't offer the key, and ending the stream would loop.
+    awaits_pq_line = via != peers.PQ_WORD and not peers.pq_line_present(peer)
+
+    def offered_keys():
+        now = clock()
+        if pq_cache["at"] is None or now - pq_cache["at"] >= ADDRESS_REFRESH_SECS:
+            pq_cache["at"] = now
+            try:
+                own = own_keys()
+            except Exception as exc:  # never let the probes end the stream
+                diag.debug("peer", "pq_keys_failed", exc=type(exc).__name__)
+                own = {"capable": None}
+            if own["capable"] is not None:  # unknown: what was sent last stays
+                pq_cache["key"] = own["key"]
+                if not own["capable"] or own["host_key_state"] != "unknown":
+                    pq_cache["host_key"] = own["host_key"]
+        return {"key": pq_cache["key"], "host_key": pq_cache["host_key"]}
+
+    def old_key_windows(current):
+        # Only once nothing but the new key logs in here: until then a window
+        # opened again could use the old one too, and there is nothing to say.
+        key = current.get("pq_public_key")
+        if not key or current["pq_key_pending"] \
+                or peers.marked_keys(peer["id"]) != [(key, True)]:
+            return None
+        now = clock()
+        if count_cache["at"] is None or now - count_cache["at"] >= peer_windows.SCAN_SECS:
+            count_cache["at"] = now
+            count = count_windows(peer["id"])
+            if count is not None:  # a failed scan repeats the last count
+                count_cache["value"] = count
+        return count_cache["value"]
+
     def default_build():
         # Looked up again on every build (a config.json change triggers one):
         # a removed peer's stream ends here, since sshd keeps an open
@@ -197,13 +243,17 @@ def serve(peer, out=None, stdin=None, clock=time.monotonic, wait=None, max_lines
         # allow-open switch reaches the next line.
         config = peers.load_config(home)
         current = peers.find_peer(config, peer["id"])
-        if current is None or current.get("public_key") != peer.get("public_key"):
-            return None  # removed, or paired again with new keys
+        if current is None or peers.auth_identity(current) != peers.auth_identity(peer):
+            return None  # removed, paired again, or its post-quantum key stored
+        if awaits_pq_line and current["pq_key_pending"] and peers.pq_line_present(current):
+            return None
         conn = db.connect()
         try:
             return peers.build_export(conn, peers.share_level(config),
                                       allow_open=current["allow_open"], home=home,
-                                      address=advertised(config))
+                                      address=advertised(config),
+                                      pq={**offered_keys(),
+                                          "old_key_windows": old_key_windows(current)})
         finally:
             conn.close()
 
@@ -253,17 +303,20 @@ def _mark(parsed):
 _UNSET = object()
 
 
-def open_allowed(peer_id, home=None, public_key=_UNSET) -> bool:
+def open_allowed(peer_id, home=None, public_key=_UNSET, pq_public_key=_UNSET) -> bool:
     """The peer is still paired with opening allowed (config.json re-read).
     With `public_key`, also with that same key: pairing the id again with
-    new keys (rotating a leaked one) ends what the old key opened."""
+    new keys (rotating a leaked one) ends what the old key opened. The same
+    for `pq_public_key`, given only for a window that logged in with it: one
+    opened with the Ed25519 key keeps running through the switch."""
     try:
         peer = peers.find_peer(peers.load_config(home), peer_id)
     except Exception:  # an unreadable config ends the session (fail closed)
         return False
     if not (peer and peer["allow_open"]):
         return False
-    return public_key is _UNSET or peer.get("public_key") == public_key
+    return (public_key in (_UNSET, peer.get("public_key"))
+            and pq_public_key in (_UNSET, peer.get("pq_public_key")))
 
 
 def _process_table(run=subprocess.run):
@@ -723,30 +776,35 @@ def _focus(parsed):
     return cli.cmd_focus(args)
 
 
-def _default_launch(peer_id, argv, public_key=_UNSET):
+def _default_launch(peer_id, argv, **login_keys):
     tty_fd = 0 if os.isatty(0) else None
     return supervise(peer_id, argv, tty_fd=tty_fd,
-                     allowed=lambda: open_allowed(peer_id, public_key=public_key))
+                     allowed=lambda: open_allowed(peer_id, **login_keys))
 
 
-def run(peer_id, command=None, launch=None, out=None, stdin=None, entry_for=None):
+def run(peer_id, command=None, launch=None, out=None, stdin=None, entry_for=None, via=None):
     """`launch(peer_id, argv)` runs attach's tmux or resume's shell
-    (default: `supervise`) and returns its exit code."""
+    (default: `supervise`) and returns its exit code. `via` is the word this
+    Mac put on the authorized_keys line that logged in: `pq` or None."""
     command = os.environ.get("SSH_ORIGINAL_COMMAND") if command is None else command
     if not peers.valid_id(peer_id):
         return _refuse(peer_id, "bad peer id")
+    if via == peers.PQ_WORD:
+        peers.confirm_pq_login(peer_id)  # the login is the proof, whatever was asked
     peer = peers.find_peer(peers.load_config(), peer_id)
     if peer is None:
         return _refuse(peer_id, "peer not paired")
     if launch is None:
-        key = peer.get("public_key")
-        launch = lambda pid, argv: _default_launch(pid, argv, public_key=key)
+        login_keys = {"public_key": peer.get("public_key")}
+        if via == peers.PQ_WORD:
+            login_keys["pq_public_key"] = peer.get("pq_public_key")
+        launch = lambda pid, argv: _default_launch(pid, argv, **login_keys)
     try:
         verb, parsed = parse_command(command)
     except Refused as exc:
         return _refuse(peer_id, str(exc))
     if verb == "serve":
-        return serve(peer, out=out, stdin=stdin)
+        return serve(peer, out=out, stdin=stdin, via=via)
     if verb in OPEN_VERBS and not peer["allow_open"]:
         return _refuse(peer_id, "opening sessions is not allowed for this machine", verb)
     row = _session_row(parsed["tool"], parsed["session_id"])

@@ -86,6 +86,8 @@ Full rules: [State](docs/REFERENCE.md#state) and [Menu bar icon](docs/REFERENCE.
   their default macOS SDK can't build SwiftUI's macros, the build picks an older installed SDK
   on its own ([Building the app](docs/REFERENCE.md#building-the-app)).
 - Claude Code, Codex CLI, or both.
+- To sync with your other Macs: OpenSSH 10 or later on each (`ssh -V`; it comes with macOS), and
+  10.6 or later for post-quantum keys.
 - Optional: the GitHub CLI `gh`, signed in, for PR buttons and "awaits your review".
 
 ## Install
@@ -230,7 +232,9 @@ the desktop app.
 **Your other Macs.** Pair two or more Macs in Settings → Machines (copy a pairing code on one,
 paste it on the other, both ways) and each board shows the other Macs' sessions next to its own,
 marked with the Mac they run on and updated within a couple of seconds. There is no server: each
-Mac pulls the others over ssh (macOS's Remote Login), encrypted and with both Macs' keys pinned.
+Mac pulls the others over ssh (macOS's Remote Login), encrypted with a post-quantum key exchange
+and with both Macs' keys pinned; Macs whose OpenSSH has them switch to post-quantum keys by
+themselves.
 Clicking a remote session attaches a local terminal to it over ssh when it runs in tmux, resumes
 it there when it has ended, opens a Remote Control session in the Claude desktop app (or the
 browser), or opens Screen Sharing, reusing a Screen Sharing connection already open; a Mac that is asleep shows its last-known

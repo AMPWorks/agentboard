@@ -6,6 +6,7 @@ struct MenuBarLabel: View {
     @StateObject private var systemAppearance = SystemAppearanceMonitor()
     @Environment(\.openWindow) private var openWindow
     @Environment(\.dismissWindow) private var dismissWindow
+    @Environment(\.openSettings) private var openSettings
     @AppStorage(SettingsKeys.notifyOnNeedsYou) private var notifyOnNeedsYou: Bool = false
     @AppStorage(SettingsKeys.notifyOnTurnFinished) private var notifyOnTurnFinished: Bool = false
     /// Runs on every snapshot even with the toggle off, so turning it on
@@ -74,6 +75,9 @@ struct MenuBarLabel: View {
                 Self.openSession(key, store: store)
                 return true
             }
+            NotificationManager.shared.onOpenMachines = {
+                SettingsWindowController.show(using: openSettings, tab: .machines)
+            }
             if notifyOnNeedsYou || notifyOnTurnFinished {
                 NotificationManager.shared.requestAuthorizationIfNeeded()
             }
@@ -93,6 +97,8 @@ struct MenuBarLabel: View {
             )
             notifications.notify(newlyNeedingYou: entered, in: newValue, enabled: notifyOnNeedsYou)
             notifications.notify(turns: turnChanges, enabled: notifyOnTurnFinished, context: context)
+            // Whatever the toggles say: it appears only after a key switch.
+            notifications.noteOldWindows(in: newValue)
             // `player.sounds` resolves a sound only for an event that fired.
             let player = SoundPlayer.shared
             let events = sounds.note(

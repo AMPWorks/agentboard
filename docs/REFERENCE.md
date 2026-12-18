@@ -1421,6 +1421,9 @@ the others' boards over ssh, which macOS ships with (Remote Login). Everything i
 
 ### Setup
 
+Each Mac needs OpenSSH 10 or later to sync, and OpenSSH 10.6 or later for post-quantum keys
+(`ssh -V` prints the version; OpenSSH is part of macOS, so a macOS update is what raises it).
+
 1. On each Mac, turn on **Remote Login** (System Settings → General → Sharing). Settings →
    Machines shows whether it is on and has a button that opens that pane. Who may log in can stay
    "Only these users" with just you.
@@ -1431,7 +1434,9 @@ the others' boards over ssh, which macOS ships with (Remote Login). Everything i
    so both Macs need Remote Login and both codes.
 
 A pairing code holds only public data: the Mac's AgentBoard id and name, your login name, the
-address other Macs reach it at, AgentBoard's own public key, and the Mac's ssh host key. It is not secret, but it must arrive unaltered (a swapped
+address other Macs reach it at, AgentBoard's own public keys, and the Mac's ssh host keys (the post-quantum ones too, once the
+Mac has them; the code is then longer, and only an AgentBoard that knows post-quantum keys
+reads it). It is not secret, but it must arrive unaltered (a swapped
 code would let someone else's key in), which is why both sides show the fingerprint: 96 bits of
 a SHA-256 over every field of the code, so no part of it (host and login name included) can
 change unnoticed.
@@ -1612,14 +1617,35 @@ as any ssh key you authorize; off, that Mac can only read the board and mark ses
 - Transport: ssh to macOS's own sshd. Traffic is encrypted, and both ends are authenticated:
   the client pins the peer's host key (`peer-keys/known_hosts`, under the alias
   `agentboard-<machine_id>`, `StrictHostKeyChecking=yes`), and the server accepts only the
-  dedicated ed25519 key AgentBoard generated for this purpose (`peer-keys/id_ed25519`, used for
-  nothing else, never your own keys or agent). ssh runs with `-F none`, so nothing from
+  dedicated key AgentBoard generated for this purpose (`peer-keys/id_mldsa44_ed25519`, or
+  `peer-keys/id_ed25519` before the switch below; used for nothing else, never your own keys or
+  agent). ssh runs with `-F none`, so nothing from
   `~/.ssh/config` (an `IdentityFile`, `ProxyCommand`, `KnownHostsCommand`) applies, and agent
   and X11 forwarding are off.
+- Every connection AgentBoard makes uses the hybrid post-quantum key exchange
+  `mlkem768x25519-sha256` and no other, so recorded traffic can't be read later with a quantum
+  computer. A Mac that can't do it gets an error, never a weaker exchange. The connecting side
+  decides this: an older AgentBoard on another Mac that connects *to* this one with a classical
+  exchange is still accepted.
+- Keys are `ssh-mldsa44-ed25519` (ML-DSA-44 and Ed25519 in one key, both of which must hold) once
+  both Macs have them, and Ed25519 until then. Which one counts is decided by the Mac that checks
+  it: the serving Mac authorizes only the post-quantum login key once it has been seen to work,
+  and the connecting Mac pins only the post-quantum host key once a connection has verified it.
+  From then on the Ed25519 key is refused, whatever the other Mac offers. While a new key is
+  pending, both are accepted. The one way back is on this Mac itself: when its own ssh no longer
+  has the key type (an older macOS), or its sshd settings leave the type out of
+  `PubkeyAcceptedAlgorithms`, it could not use the confirmed key, so it accepts or pins that Mac's
+  Ed25519 key again instead of locking it out. The row in Settings says so, each change is logged
+  once (`agentboard logs --grep pq_ed25519_again` names the Mac, the key and the check that said
+  no), and the post-quantum key takes over again as soon as it can be used. A check that gives no
+  answer, or a config.json that can't be read, changes nothing.
 - Each paired Mac's key is one line in `~/.ssh/authorized_keys`, marked
   `agentboard-peer:<machine_id>` at its end:
-  `restrict[,pty],command="<agentboard> peer-gate <id>" ssh-ed25519 …`. `restrict` turns off
-  port, agent and X11 forwarding; `pty` is there only while opening is allowed. The forced
+  `restrict[,pty],command="<agentboard> peer-gate <id>[ pq]" <key>`. The `pq` word is on the line
+  of a post-quantum key and tells the gate which key logged in; during a switch there are two
+  lines. `restrict` turns off
+  port, agent and X11 forwarding; `pty` is there only while opening is allowed (turning
+  opening off adds `no-pty` to a line that has lost its `restrict`). The forced
   command means that key can run nothing but the gate.
 - The gate (`agentboard peer-gate`) accepts only `serve`, `mark`, `attach`, `resume` and
   `focus`, checks every argument against a strict pattern and against this Mac's database,
@@ -1636,10 +1662,14 @@ as any ssh key you authorize; off, that Mac can only read the board and mark ses
   cache, and its `authorized_keys` line, and nothing else in that file (a symlinked
   `authorized_keys` is written through, the link kept; edits hold a lock on `~/.ssh`). A
   stream that is already open ends at the gate's next check (it rereads config.json on every
-  change), and turning "allow opening" off reaches the other Mac with the next update. An open
+  change), and turning "allow opening" off reaches the other Mac with the next update. Turning it
+  off is written to config.json, which the gate reads, whatever the checks of this Mac's OpenSSH
+  say; if the terminal can't then be withdrawn on the key line, the command reports that and
+  opening is off all the same. An open
   `attach` or `resume` runs as the gate's child, not in its place: the gate checks config.json
   every second, and once before starting, and ends it once the Mac is removed, opening is off,
-  or the Mac is paired again with new keys (a rotated key ends what the old one opened). The
+  or the Mac is paired again with new keys (a rotated key ends what the old one opened; the
+  switch to post-quantum keys does not). The
   child leads a session of its own on a pty of its own, which the gate relays to the ssh
   terminal, so whatever process groups the interactive shell's job control gives the commands
   it runs, they stay findable. Ending sends SIGHUP, then SIGTERM, then SIGKILL to every process
@@ -1660,10 +1690,77 @@ as any ssh key you authorize; off, that Mac can only read the board and mark ses
 - Text from another Mac is shown with its links kept only when they are http(s); a received
   string with a broken surrogate is repaired before it is cached.
 
+- **What the automatic switch can't promise.** It trusts the Ed25519 keys it replaces: the new keys
+  arrive over a connection that those keys protect. Someone who already held a paired Mac's
+  Ed25519 keys, or could forge them at the moment of the switch, could have supplied the new
+  ones. So the switch protects against later attacks, not against a compromise that already
+  happened. To not rely on it, compare the fingerprints the two Macs show in Settings → Machines,
+  or remove the Mac and pair again with codes.
+
+### Switching to post-quantum keys
+
+Update macOS (to one whose OpenSSH is 10.6 or later) and AgentBoard on both Macs and leave them
+syncing. Nothing needs to be pasted:
+
+1. Each Mac makes its own `ssh-mldsa44-ed25519` login key (`peer-keys/id_mldsa44_ed25519`) and
+   sends its public half and its ssh host key's over the connection the other Mac already has
+   open to it. Only that connection is a source of keys; nothing a Mac sends in a command is. A
+   login key that another line of `~/.ssh/authorized_keys` already holds (your own, say) is
+   refused, since AgentBoard's line for it would take that line's logins over.
+2. The other Mac stores them as *pending* and accepts the old and the new key side by side.
+3. A login with the new key proves the login key, and one trial connection that accepts only the
+   new host key proves the host key. A failed trial is no outage: sync goes on with the old pin
+   and tries again every 15 minutes.
+4. The proven key's Ed25519 counterpart is dropped from `authorized_keys` or `known_hosts`.
+
+Each half is independent, and each direction too, so a Mac can stay half-switched. After an update
+it can take about 15 minutes to begin, since a stream opened before it is reopened after that
+time. A Mac that can't use the new keys yet keeps syncing with Ed25519 and switches by itself
+once it can.
+
+A Mac never replaces a stored post-quantum key by itself. When a Mac's keys really were replaced,
+or to not use the automatic switch at all, use the manual route: copy each Mac's new pairing code
+and add it on the other.
+
+**Windows already open** keep running on the old key until you close them. When a switch leaves
+some, AgentBoard posts one notification per Mac naming them (whatever the session notification
+settings are; macOS may ask for permission first), and that Mac's row in Settings → Machines lists
+them until they are closed. Close them, or close and open them again. Closing a resumed session
+ends what is running in it, so let it finish first. AgentBoard never closes one itself, but
+removing the Mac or turning off **Allow opening sessions on this Mac** still ends them at once.
+
+**What the row of a paired Mac says:**
+
+| Text | Meaning |
+|------|---------|
+| "Post-quantum keys. Switched automatically on …" / "Paired with a code on …" | Done: only the post-quantum keys are accepted and pinned here. |
+| "Switching to post-quantum keys: waiting for … to connect with its new key." | Its login key is stored; the next connection it makes confirms it. Check that the other Mac is syncing with this one. |
+| "Switching to post-quantum keys: checking …'s new host key." | The trial connection has not succeeded yet; the reason for the last failure follows. |
+| "… logs in here with a post-quantum key; its host key is still Ed25519" / "…'s host key is post-quantum; it still logs in here with an Ed25519 key" | One half is done and the other Mac has not sent the other key. Its own Settings say what is missing. |
+| "…'s new key works, but its old Ed25519 key is still accepted here." | The old line is still there; AgentBoard tries again every 15 minutes. `agentboard logs --grep pq` says why when it stays (an unwritable `authorized_keys`, say). |
+| "… has post-quantum keys, but this Mac's OpenSSH can't use them yet" | Update macOS on this Mac. |
+| "… has post-quantum keys, but this Mac's ssh server settings don't accept them" | `PubkeyAcceptedAlgorithms` in this Mac's sshd configuration leaves out `ssh-mldsa44-ed25519`. An own setting may; so does macOS's `crypto/fips.conf`. |
+| "… sent a different post-quantum key than the one stored here." | If you replaced that Mac's keys, add its new pairing code here. If you did not, find out why before you do. |
+| "… sent a post-quantum key that is already in use" | Another paired Mac, this Mac, or a line of `~/.ssh/authorized_keys` that is not that Mac's already has it (`agentboard logs --grep pq_key_refused` shows its fingerprint, and `found_in=authorized_keys` for the last case). Remove the Mac that wrongly holds the key, or that line if you no longer need it. If an AgentBoard data folder was copied between Macs, give the copy new keys first (see Troubleshooting). |
+| "Ed25519 keys (not post-quantum)" | This Mac has received no post-quantum key from it: its macOS or AgentBoard is older, or **Show sessions from other machines** is off here. That stops syncing, so this Mac then neither receives nor switches keys; turn it on, or pair again with a code. |
+
+The fingerprints under this Mac's code and on each paired Mac's row are the ones `ssh-keygen -l`
+prints; both Macs show the same one for the same key.
+
+**The ssh host key** belongs to macOS, not to AgentBoard. When `/etc/ssh` has no
+`ssh_host_mldsa44_ed25519_key`, Settings says so; `sudo ssh-keygen -A` makes the missing ones. To
+replace one, also one in the older experimental format, run
+`sudo rm -f /etc/ssh/ssh_host_mldsa44_ed25519_key*` first. After replacing one that was already in
+use, add this Mac's new code on the other Macs. A host key that sshd does not offer (own `HostKey`
+lines in `sshd_config` that leave it out) is not sent.
+
+**Going back** to an older AgentBoard after the switch needs pairing again on that Mac: its gate
+doesn't know the `pq` word, and it doesn't read the new keys.
+
 ### Files
 
 In the data directory: `machine.json` (this Mac's id and name), `peer-keys/` (AgentBoard's key
-pair and the generated `known_hosts`, all 0600), `peers/<machine_id>.json` (each peer's last
+pairs and the generated `known_hosts`, all 0600), `peers/<machine_id>.json` (each peer's last
 update and connection state), `peers.stamp` (rewritten after each update so the app refreshes)
 and `peer-sync.lock`. Outside it: the marked lines in `~/.ssh/authorized_keys`, and the `peers`,
 `peer_address`, `peer_share` and `peer_stale_days` keys in config.json.
@@ -1678,7 +1775,11 @@ The status under each paired Mac says what went wrong:
 | "this Mac is not authorized there" | Add this Mac's pairing code on that Mac. |
 | "its address can't be found; change the address" / "not reachable at this address" | The row says what to fix and has **Edit address**. A `.local` name only works on the same network: on the other Mac pick an address under **This Mac** that works from anywhere (a VPN or DNS name, or an IP address), then enter it in this Mac's **Address** field for it, or paste that Mac's new pairing code. |
 | "its ssh host key does not match the pinned one" | The other Mac's ssh host key changed (a reinstall): remove it and pair again. |
+| "its ssh no longer offers the pinned host key type" | The other Mac lost its post-quantum host key, or its sshd no longer offers it. Run `sudo ssh-keygen -A` there, then add its new pairing code here. |
+| "its ssh can't do post-quantum key exchange" | The other Mac's OpenSSH is older than 10: update macOS there. The same shows when its sshd was switched to macOS's `crypto/fips.conf` or has its own `KexAlgorithms` without `mlkem768x25519-sha256`. |
+| "this Mac's ssh can't do post-quantum key exchange" | Update macOS on this Mac. |
 | "incompatible AgentBoard version" | Update AgentBoard on both Macs. |
+| Add machine says "the pairing code is too long" or "from an incompatible AgentBoard version" | The code has post-quantum keys and this AgentBoard is too old to read it: update AgentBoard here. |
 | Add machine says the code "comes from another Mac that has this Mac's AgentBoard identity" | That Mac's AgentBoard data folder was copied from this one (Migration Assistant, a restored backup), so both have the same machine id and key. On that Mac, quit AgentBoard, move `machine.json` and the `peer-keys` folder from `~/Library/Application Support/AgentBoard` to the Trash, open AgentBoard again and copy its new pairing code. |
 | offline | It is asleep, off, or out of reach; its rows come back on their own. |
 | "not reachable" on the same network, other apps reach it | On macOS 15 or later the first sync to a Mac on the LAN asks for Local Network access for AgentBoard; a denied prompt looks like this. Allow AgentBoard in System Settings → Privacy & Security → Local Network. |
@@ -1715,7 +1816,7 @@ defaults (`io.github.agentboard`). Every key core reads is registered in
 | `prune_days` | integer >= 0 | `90` | `prune` deletes sessions idle this many days (never one with an open `needs_you` note, a PR awaiting you, an active snooze or a live process) and dismissed notes older than this; `0` never deletes. |
 | `compact_days` | integer >= 0 | `7` | `prune` deletes tool-use and subagent events, and permission denials, older than this many days; `0` never compacts. |
 | `log_level` | `debug`/`info`/`warn`/`error` | `info` | The diagnostic log's level; `AGENTBOARD_LOG_LEVEL` wins over it. |
-| `peers` | list of objects | none | Your other Macs this board syncs with, written by Settings → Machines when you add a pairing code: `id` (the peer's machine id), `name`, `host` and `user` (where ssh reaches it), `allow_open` (whether it may open sessions on this Mac), `public_key` and `host_key` (its AgentBoard key and pinned ssh host key), `fingerprint` (its pairing code's fingerprint when it was added, shown in Settings), `dismissed_address` (an address it advertised that you dismissed), `alias` (the name this Mac shows for it, set under Settings → Machines or `peers set --alias`; sync never changes it). config.json edits hold a lock on the data directory, so two changes at once both land. See [Machines (peer sync)](#machines-peer-sync). |
+| `peers` | list of objects | none | Your other Macs this board syncs with, written by Settings → Machines when you add a pairing code: `id` (the peer's machine id), `name`, `host` and `user` (where ssh reaches it), `allow_open` (whether it may open sessions on this Mac), `public_key` and `host_key` (its AgentBoard key and pinned ssh host key), `fingerprint` (its pairing code's fingerprint when it was added, shown in Settings), `dismissed_address` (an address it advertised that you dismissed), `alias` (the name this Mac shows for it, set under Settings → Machines or `peers set --alias`; sync never changes it), `pq_public_key` and `pq_host_key` (its post-quantum keys), each with its state: `pq_key_pending`/`pq_host_pending` (stored, not yet seen to work), `pq_key_source`/`pq_host_source` (`code` or `sync`) and `pq_key_at`/`pq_host_at` (when it took effect). config.json edits hold a lock on the data directory, so two changes at once both land. See [Machines (peer sync)](#machines-peer-sync). |
 | `peer_address` | string | automatic | The address other Macs reach this one at, put in its pairing code and sent to paired Macs: a VPN or DNS name, an IP address or the `.local` name. Absent (or not a valid host name or address), it is chosen automatically; see [Machines (peer sync)](#machines-peer-sync). Set by Settings → Machines or `peers set-self --address`/`--auto-address`. |
 | `peer_share` | `full`/`titles`/`state` | `full` | How much of this Mac's sessions its peers receive: everything, titles without prompt, message, note or cwd text, or state and project name only. |
 | `peer_stale_days` | integer >= 0 | `7` | A peer's last-known sessions stay on the board, dimmed, this many days after it was last reached. |
@@ -1769,7 +1870,7 @@ agentboard peers remove --id ID | --all [--dry-run]
 agentboard peers set --id ID [--host H] [--name N] [--allow-open on|off] [--dismiss-address A] [--alias A | --clear-alias]
 agentboard peers set-self [--name N] [--share full|titles|state] [--address A | --auto-address]
 agentboard peer-sync [--once]
-agentboard peer-gate <peer_id>          (forced command; reads SSH_ORIGINAL_COMMAND)
+agentboard peer-gate <peer_id> [pq]     (forced command; reads SSH_ORIGINAL_COMMAND; pq: the login used a post-quantum key)
 agentboard peer-open --machine ID --verb attach|resume <tool> <session_id>
 ```
 
@@ -1786,9 +1887,17 @@ Remote Control link in the browser; `--via` is ignored for tmux and ended sessio
 6 when the peer is offline or not paired. `peers list --json` reports this Mac's `address`
 (`{address, source: config|auto, kind}`), `address_automatic` (what Automatic picks now) and
 `address_candidates` (each `{address, kind: vpn|local|lan, label, via}`) beside the legacy `host`
-(the same address), and each peer's `error_kind` (`address`, `unreachable`, `host_key`, `auth`,
-`remote_login`, `refused` or null) and `suggested_address`; `peers add --dry-run` adds
-`current_host` (the address an already-paired Mac is reached at, else null). `peers set-self
+(the same address), and each peer's `error_kind` (`address`, `unreachable`, `host_key`, `kex`,
+`auth`, `remote_login`, `refused` or null) and `suggested_address`. Its `pq` is this Mac's own
+post-quantum state: `capable` (null when it couldn't be checked), `key`, `host_key` (`ok`,
+`missing`, `experimental`, `invalid`, `not_served` or `unknown`), `key_fingerprint` and
+`host_key_fingerprint`. Each peer has `auth` (`pq`, `ed25519` or `mixed`: what this Mac accepts and
+pins for it), `pq` (`key` and `host_key`, each with `state` (`none`, `pending`, `active`,
+`cleanup`, `unusable` or `unknown`), `source`, `at` and `fingerprint`, the host key also
+`trial_error`; `offered`, `conflict` and `refused` from its last update), `pair_again` (only a new
+code can go on from there) and `old_windows` (also in the snapshot: windows open here on that Mac
+that still use an old key, each `{verb, tool, session_id, pid, started}`). `peers add --dry-run`
+adds the code's `auth` and `current_host` (the address an already-paired Mac is reached at, else null). `peers set-self
 --address A` sets the advertised address (refused unless it is a host name or IP address starting
 with a letter or digit), `--auto-address` goes back to Automatic; `peers set --dismiss-address A`
 stops suggesting an address a paired Mac advertises. `peers set --alias A` shows a paired Mac

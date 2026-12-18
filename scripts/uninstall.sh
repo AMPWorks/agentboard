@@ -335,7 +335,12 @@ safe_purge_data_home() {
   # peer_sync.py's peers/<machine_id>.json caches; peers.py's own ssh key
   # pair and generated known_hosts.
   _purge_known_glob "$dir/peers" "*.json"
-  _purge_known_glob "$dir/peer-keys" "id_ed25519" "id_ed25519.pub" "known_hosts"
+  # A key generation that was killed leaves its .id_mldsa44_ed25519.* folder.
+  for f in "$dir"/peer-keys/.id_mldsa44_ed25519.*; do
+    _purge_known_glob "$f" "id_mldsa44_ed25519" "id_mldsa44_ed25519.pub"
+  done
+  _purge_known_glob "$dir/peer-keys" "id_ed25519" "id_ed25519.pub" "known_hosts" \
+    "id_mldsa44_ed25519" "id_mldsa44_ed25519.pub"
 
   if rmdir "$dir" 2>/dev/null; then
     return 0

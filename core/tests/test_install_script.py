@@ -2324,7 +2324,9 @@ class PurgeDataSafetyTests(unittest.TestCase):
         (data_home / "peers").mkdir()
         (data_home / "peers" / "11111111-2222-4333-8444-555555555555.json").write_text("{}")
         (data_home / "peer-keys").mkdir()
-        for name in ("id_ed25519", "id_ed25519.pub", "known_hosts"):
+        (data_home / "peer-keys" / ".id_mldsa44_ed25519.abc").mkdir()
+        for name in ("id_ed25519", "id_ed25519.pub", "known_hosts", "id_mldsa44_ed25519",
+                     "id_mldsa44_ed25519.pub", ".id_mldsa44_ed25519.abc/id_mldsa44_ed25519"):
             (data_home / "peer-keys" / name).write_text("k")
 
         env = self._env(tmp, data_home)

@@ -8,13 +8,13 @@ import Testing
 @MainActor
 struct NotificationManagerTests {
     @Test func aClickWithNoHandlerIsParked() {
-        let manager = NotificationManager()
+        let manager = NotificationManager(defaults: TestDefaults().defaults)
         manager.open(sessionKey: "claude:a")
         #expect(manager.pendingOpenKey == "claude:a")
     }
 
     @Test func aClickTheHandlerIsNotReadyForIsParked() {
-        let manager = NotificationManager()
+        let manager = NotificationManager(defaults: TestDefaults().defaults)
         var asked: [String] = []
         manager.onOpenSession = { key in asked.append(key); return false }
         manager.open(sessionKey: "claude:a")
@@ -23,7 +23,7 @@ struct NotificationManagerTests {
     }
 
     @Test func anOpenedClickClearsThePendingKey() {
-        let manager = NotificationManager()
+        let manager = NotificationManager(defaults: TestDefaults().defaults)
         manager.open(sessionKey: "claude:old")
         var asked: [String] = []
         manager.onOpenSession = { key in asked.append(key); return true }
@@ -33,7 +33,7 @@ struct NotificationManagerTests {
     }
 
     @Test func thePendingKeyIsTakenOnce() {
-        let manager = NotificationManager()
+        let manager = NotificationManager(defaults: TestDefaults().defaults)
         manager.open(sessionKey: "claude:a")
         #expect(manager.takePendingOpenKey() == "claude:a")
         #expect(manager.takePendingOpenKey() == nil)
@@ -41,7 +41,7 @@ struct NotificationManagerTests {
     }
 
     @Test func aLaterClickReplacesAnEarlierPendingOne() {
-        let manager = NotificationManager()
+        let manager = NotificationManager(defaults: TestDefaults().defaults)
         manager.open(sessionKey: "claude:a")
         manager.open(sessionKey: "claude:b")
         #expect(manager.takePendingOpenKey() == "claude:b")

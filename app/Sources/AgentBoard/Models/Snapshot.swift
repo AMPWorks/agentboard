@@ -597,7 +597,7 @@ struct Peer: Codable, Sendable, Equatable, Identifiable {
     var lastSeenAt: String?
     var error: String?
     /// What `error` is about: `address`, `unreachable`, `host_key`, `auth`,
-    /// `remote_login`, `refused`, or nil.
+    /// `remote_login`, `refused`, `kex`, or nil.
     var errorKind: String?
     /// An address the peer now advertises that differs from `host` (and
     /// was not dismissed), else nil.
@@ -615,9 +615,20 @@ struct Peer: Codable, Sendable, Equatable, Identifiable {
     var ownName: String?
     /// The name this Mac shows for it, set here only; nil when unset.
     var alias: String?
+    /// Windows this Mac has open there that still use an old ssh key.
+    var oldWindows: [OldWindow] = []
+    /// From `peers list` only: how the two Macs authenticate (`pq`,
+    /// `ed25519`, `mixed`), the state of that Mac's post-quantum keys, and
+    /// whether only pairing again with a code can go on from there.
+    var auth: String?
+    var keys: PeerKeys?
+    var pairAgain: Bool?
 
     enum CodingKeys: String, CodingKey {
-        case id, name, host, status, error, user, authorized, fingerprint, alias
+        case id, name, host, status, error, user, authorized, fingerprint, alias, auth
+        case keys = "pq"
+        case oldWindows = "old_windows"
+        case pairAgain = "pair_again"
         case ownName = "own_name"
         case lastSeenAt = "last_seen_at"
         case errorKind = "error_kind"
@@ -630,7 +641,11 @@ struct Peer: Codable, Sendable, Equatable, Identifiable {
     init(id: String, name: String, host: String = "", status: String = "online",
          lastSeenAt: String? = nil, error: String? = nil, sessionCount: Int = 0,
          allowOpen: Bool = true, errorKind: String? = nil, suggestedAddress: String? = nil,
-         ownName: String? = nil, alias: String? = nil) {
+         ownName: String? = nil, alias: String? = nil, oldWindows: [OldWindow] = [],
+         auth: String? = nil, keys: PeerKeys? = nil) {
+        self.oldWindows = oldWindows
+        self.auth = auth
+        self.keys = keys
         self.ownName = ownName
         self.alias = alias
         self.errorKind = errorKind
@@ -663,6 +678,10 @@ struct Peer: Codable, Sendable, Equatable, Identifiable {
         user = (try? c.decodeIfPresent(String.self, forKey: .user)) ?? nil
         ownName = (try? c.decodeIfPresent(String.self, forKey: .ownName)) ?? nil
         alias = (try? c.decodeIfPresent(String.self, forKey: .alias)) ?? nil
+        oldWindows = (try? c.decodeIfPresent(LenientList<OldWindow>.self, forKey: .oldWindows))?.items ?? []
+        auth = (try? c.decodeIfPresent(String.self, forKey: .auth)) ?? nil
+        keys = (try? c.decodeIfPresent(PeerKeys.self, forKey: .keys)) ?? nil
+        pairAgain = (try? c.decodeIfPresent(Bool.self, forKey: .pairAgain)) ?? nil
     }
 
     var isOnline: Bool { status == "online" }

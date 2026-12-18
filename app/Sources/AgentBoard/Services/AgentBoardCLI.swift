@@ -445,9 +445,12 @@ struct PeersInfo: Decodable, Sendable, Equatable {
     var addressAutomatic: PeerAddress?
     /// The detected addresses the Choose… menu offers.
     var addressCandidates: [AddressCandidate] = []
+    /// This Mac's post-quantum keys; nil from an older CLI.
+    var keys: OwnKeys?
 
     enum CodingKeys: String, CodingKey {
         case machine, code, fingerprint, host, user, share, peers, address
+        case keys = "pq"
         case codeError = "code_error"
         case remoteLogin = "remote_login"
         case addressAutomatic = "address_automatic"
@@ -457,7 +460,8 @@ struct PeersInfo: Decodable, Sendable, Equatable {
     init(machine: Machine, code: String?, fingerprint: String?, host: String?, user: String?,
          codeError: String?, remoteLogin: String, share: String, peers: [Peer],
          address: PeerAddress? = nil, addressAutomatic: PeerAddress? = nil,
-         addressCandidates: [AddressCandidate] = []) {
+         addressCandidates: [AddressCandidate] = [], keys: OwnKeys? = nil) {
+        self.keys = keys
         self.address = address
         self.addressAutomatic = addressAutomatic
         self.addressCandidates = addressCandidates
@@ -487,6 +491,7 @@ struct PeersInfo: Decodable, Sendable, Equatable {
         addressAutomatic = (try? c.decodeIfPresent(PeerAddress.self, forKey: .addressAutomatic)) ?? nil
         addressCandidates = (try? c.decodeIfPresent(LenientList<AddressCandidate>.self,
                                                     forKey: .addressCandidates))?.items ?? []
+        keys = (try? c.decodeIfPresent(OwnKeys.self, forKey: .keys)) ?? nil
     }
 
     static let fixture = PeersInfo(
@@ -498,7 +503,9 @@ struct PeersInfo: Decodable, Sendable, Equatable {
         addressCandidates: [
             AddressCandidate(address: "this-mac.example.ts.net", kind: "vpn", label: "VPN name"),
             AddressCandidate(address: "this-mac.local", kind: "local", label: "Local name (same network only)"),
-        ])
+        ],
+        keys: OwnKeys(capable: true, key: true, hostKey: "ok",
+                      keyFingerprint: "SHA256:fixture-login-key", hostKeyFingerprint: "SHA256:fixture-host-key"))
 }
 
 /// The address in this Mac's pairing code (`peers list` `address`).
