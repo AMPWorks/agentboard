@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 AMP Works, LLC
+# SPDX-License-Identifier: Apache-2.0
+
 """Which windows opened on a paired Mac still use an old ssh key.
 
 Retiring an Ed25519 key leaves windows already open running, so the user is
