@@ -1376,6 +1376,7 @@ rollout and merged just ahead of it. The header commit never saw them, so `main`
 headerless files and both the local header test and the REUSE check failed there. The audit tool
 stamped them with the same two SPDX lines as every other file; nothing else changed.
 
-No new guard is added: the REUSE workflow now runs on every pull request and
-`test_copyright_headers` runs in the suite, so a branch that predates the rollout is caught before
-it merges rather than after.
+No new guard is added: the REUSE workflow now runs on every pull request, and
+`test_copyright_headers` runs in the suite on Python 3.11+ (it skips itself on older
+interpreters), so a branch that predates the rollout is caught before it merges rather than
+after.
