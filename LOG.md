@@ -1367,3 +1367,16 @@ repository's first GitHub workflow runs `reuse lint` on pull requests and pushes
 both actions pinned to commit SHAs and read-only permissions; it proves coverage, not ownership.
 The app bundle's copyright string now names the owner and licence, and `build-app.sh` copies
 LICENSE and NOTICE into its Resources.
+
+## 2026-12-19 00:52:45 UTC — Headers for the files that missed the rollout
+
+Four code files (the peer-key model and its tests, the old-windows plan and the peer-windows
+module) came in on the post-quantum peer-sync branch, which was cut before the Apache-2.0 header
+rollout and merged just ahead of it. The header commit never saw them, so `main` held four
+headerless files and both the local header test and the REUSE check failed there. The audit tool
+stamped them with the same two SPDX lines as every other file; nothing else changed.
+
+No new guard is added: the REUSE workflow now runs on every pull request, and
+`test_copyright_headers` runs in the suite on Python 3.11+ (it skips itself on older
+interpreters), so a branch that predates the rollout is caught before it merges rather than
+after.
