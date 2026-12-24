@@ -91,7 +91,9 @@ reinstalls. On a claude-skills layered `~/.claude` the Claude hooks live in
 otherwise), a directory watcher on the dir reported by `agentboard paths --json`, and background
 `backfill`/`refresh-links`. `AgentBoardCLI` locates the CLI as bundled copy, then PATH, then the
 `agentboardPath` default, and has a fixture mode (`AGENTBOARD_USE_FIXTURE=1` or
-`AGENTBOARD_FIXTURE_PATH`). Views call the store, never the CLI.
+`AGENTBOARD_FIXTURE_PATH`). Views call the store, never the CLI. Settings views and the `App`
+struct must not observe the store: re-rendering an open window leaks until it closes
+(`MachinesModel`; check with `scripts/measure-window-leak.sh`).
 
 **Integrations are generic only** (`links.py`): `agentboard link`/`status`, the `inbox/` drop
 directory, provider commands from `config.json`, and `gh pr list`. Nothing team- or host-specific

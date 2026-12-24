@@ -86,6 +86,7 @@ struct MenuBarLabel: View {
             }
             applySettings()
             store.start()
+            openWindowAtLaunch()
         }
         .onChange(of: store.snapshot) { _, newValue in
             let notifications = NotificationManager.shared
@@ -144,6 +145,27 @@ struct MenuBarLabel: View {
             Task { await store.focusOrShowDashboard(session) }
         } else {
             store.requestSelection(key)
+            DashboardWindowController.show()
+        }
+    }
+
+    /// Whether `openWindowAtLaunch` ran; the label can appear again.
+    @MainActor private static var openedAtLaunch = false
+
+    /// Opens the window named by `AGENTBOARD_OPEN_AT_LAUNCH` (development), once.
+    private func openWindowAtLaunch() {
+        guard !Self.openedAtLaunch, let window = LaunchOptions.current.openAtLaunch else { return }
+        Self.openedAtLaunch = true
+        // The bare binary has no Info.plist to make it an accessory app, and
+        // macOS never activates one that counts as background-only.
+        if NSApp.activationPolicy() == .prohibited { NSApp.setActivationPolicy(.accessory) }
+        switch window {
+        case .settings(let tab):
+            SettingsWindowController.show(using: openSettings, tab: tab)
+        case .dashboard:
+            // With no window yet `show()` only opens one, which for an
+            // accessory app lands behind the frontmost app.
+            NSApp.activate(ignoringOtherApps: true)
             DashboardWindowController.show()
         }
     }

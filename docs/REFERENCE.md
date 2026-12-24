@@ -230,6 +230,15 @@ If SwiftPM ever reports module-cache mismatches after the SDK changed, `rm -rf a
 clears them. `scripts/swift-test.sh` applies the same check to the app's tests (see
 [Testing](DEVELOPMENT.md#testing)).
 
+The app reads these environment variables at launch, for development only:
+
+| Variable | Meaning |
+| --- | --- |
+| `AGENTBOARD_USE_FIXTURE=1` | Run on the bundled sample snapshot instead of the CLI. |
+| `AGENTBOARD_FIXTURE_PATH` | Run on this snapshot JSON file instead of the CLI. |
+| `AGENTBOARD_OPEN_AT_LAUNCH` | Open a window at launch: `settings`, `settings:<tab>` (`general`, `menuBar`, `notifications`, `machines` or `advanced`) or `dashboard`. Any other value opens nothing. |
+| `AGENTBOARD_NO_HOTKEY=1` | Don't register the ⌃⌥⌘A hotkey, so a second copy can run beside the installed app. |
+
 ## Data
 
 Everything AgentBoard knows lives in one sqlite database:

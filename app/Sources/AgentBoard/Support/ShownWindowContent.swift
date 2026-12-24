@@ -6,11 +6,15 @@ import SwiftUI
 
 /// Whether a window's content is in the view tree. SwiftUI keeps a closed
 /// `Window`, `Settings` or `MenuBarExtra` window and its views alive, and
-/// they keep re-rendering on every store change. A re-render in a window
-/// that is not on screen leaks an observation registration inside SwiftUI
+/// they keep re-rendering on every store change. A re-render can add an
+/// observation registration inside SwiftUI
 /// (`RevealInteractionBridge.observeTapState`, about 1 KB each with its key
-/// paths): over two weeks that grew the app past 3.5 GB. So the content
-/// leaves the tree while its window is hidden and comes back when it shows.
+/// paths) that is released only when the content leaves the tree: over two
+/// weeks that grew the app past 3.5 GB. So the content leaves the tree while
+/// its window is hidden and comes back when it shows. A window on screen, in
+/// front or covered, gathers them too, so one that can stay open must not
+/// re-render while idle (`MachinesModel`; `scripts/measure-window-leak.sh`
+/// counts them).
 struct WindowContentGate: Equatable {
     private(set) var shown = true
 

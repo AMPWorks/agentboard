@@ -564,6 +564,8 @@ enum HelpContent {
                 HelpRow(key: "`AGENTBOARD_LOG_LEVEL`", value: "`debug`, `info`, `warn` or `error`; wins over config.json `log_level`."),
                 HelpRow(key: "`AGENTBOARD_USE_FIXTURE=1`", value: "Start the app on its bundled sample snapshot instead of the CLI (development)."),
                 HelpRow(key: "`AGENTBOARD_FIXTURE_PATH`", value: "Start the app on this snapshot JSON file instead of the CLI (development)."),
+                HelpRow(key: "`AGENTBOARD_OPEN_AT_LAUNCH`", value: "Open a window when the app starts: `settings`, `settings:<tab>` (`general`, `menuBar`, `notifications`, `machines`, `advanced`) or `dashboard` (development)."),
+                HelpRow(key: "`AGENTBOARD_NO_HOTKEY=1`", value: "Start the app without registering the ⌃⌥⌘A hotkey, so a second copy does not claim it (development)."),
                 HelpRow(key: "`AGENTBOARD_HOOK_SKIP=1`", value: "The hook ignores every event while it is set; the retitle command runs with it so its own session never shows up."),
                 HelpRow(key: "`AGENTBOARD_CORE_DIR`, `AGENTBOARD_PYTHON3`", value: "For `install.sh`: where to install the CLI's core files, and which Python (3.11 or newer) to use."),
             ]),
