@@ -1380,3 +1380,38 @@ No new guard is added: the REUSE workflow now runs on every pull request, and
 `test_copyright_headers` runs in the suite on Python 3.11+ (it skips itself on older
 interpreters), so a branch that predates the rollout is caught before it merges rather than
 after.
+
+## 2026-12-23 05:57:02 UTC — An open Settings window no longer re-renders while idle
+
+A Settings window left open on Machines for a long time grew the app steadily. The cause is the
+SwiftUI observation registrations of the 2026-12-12 entry, building up in an open window: the pane
+polls `peers list` every 5 s and assigned the result to `@Published` properties whether or not it
+had changed, and every Settings view observed `SnapshotStore`, whose refresh publishes several
+values each time. So the window re-rendered on every poll with nothing new to show.
+
+The Machines state now lives in its own `MachinesModel`, and no Settings view observes the store;
+they hold it for actions only. A plain equality check before publishing would not be enough,
+because an online Mac's last-seen time, session count and clock skew move with every heartbeat.
+The model compares a key of what the pane shows instead: the list without those fields, plus each
+Mac's status text and the line naming its windows that use an old key (whose titles come from the
+board). It compares with the key stored at the last publish, so an offline Mac's "last seen" text
+still advances. A wrong clock is shown to 10 s, since each heartbeat measures it slightly
+differently. The Diagnostics rows on Advanced are read when the pane appears or a window becomes
+key, not on every render. The `App` struct holds the store and the attention controller in `@State`
+rather than `@StateObject`, since observing them there rebuilt every window's content on each
+publish. Removing a covered window's content, as is done for hidden ones, was rejected: it would
+drop half-typed names and addresses and close the Add Machine sheet whenever another app came to
+the front. Typing in Settings and a changing status text still add registrations, which closing
+the window releases.
+
+Two corrections to the 2026-12-12 entry. The registrations are not kept forever: they are
+released when the content leaves the view tree, so closing the window frees them. And a visible
+window does accumulate them: `scripts/measure-window-leak.sh`, added here to count them in a copy
+of the app, showed the old Settings window gaining them at the same rate in front and covered, and
+the new one gaining none in either. The dashboard gained none on the unchanging sample fixture;
+one whose sessions keep changing was not measured.
+
+Discovery: a bare binary has no `LSUIElement`, so macOS treats it as background-only and never
+activates it. The new development-only `AGENTBOARD_OPEN_AT_LAUNCH` makes it an accessory app
+first. System Events never reports an accessory app as `frontmost`, even while it is active, so
+the script asks LaunchServices (`lsappinfo front`).

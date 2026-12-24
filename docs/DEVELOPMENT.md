@@ -19,7 +19,8 @@ agentboard/
     tests/                  unittest suite — python3 -m unittest discover core/tests
   app/                      SwiftUI menu bar app (macOS 14+), built by scripts/build-app.sh
   scripts/                  install.sh, uninstall.sh, build-app.sh, swift-test.sh,
-                             capture-popover.sh (+ capture_scenarios.py, capture_tool.swift)
+                             capture-popover.sh (+ capture_scenarios.py, capture_tool.swift),
+                             measure-window-leak.sh
 ```
 
 ## Testing
@@ -159,6 +160,42 @@ scripts/capture-popover.sh --binary OLD --out DIR   # e.g. a build of main, for 
 It needs Screen Recording and Accessibility permission for the terminal, moves the pointer for
 the click (and puts it back), and refuses to run while another AgentBoard is running. Quiet by
 default (`--verbose` or `AGENTBOARD_VERBOSE=1` streams the log, `app/build/usability/capture-popover.log`).
+
+### Measuring whether an open window leaks
+
+SwiftUI adds an observation registration on some re-renders of a window and keeps it until the
+content leaves the view tree, so a window that re-renders while idle grows for as long as it is
+open. `scripts/measure-window-leak.sh` runs the bare binary on `app/Fixtures/snapshot.json` with
+one window open and counts those registrations with `heap`: when the window has settled, after
+`--seconds` in front, after as long again covered by a white window (`capture-tool backdrop`), 5 s
+after its close button is pressed, and 10 s later.
+
+```
+scripts/build-app.sh --no-install
+scripts/measure-window-leak.sh                              # Settings → Machines
+scripts/measure-window-leak.sh --window settings:advanced   # another tab
+scripts/measure-window-leak.sh --window dashboard           # reported only, no limit
+scripts/measure-window-leak.sh --binary OLD --min-growth 20 # a build from before a fix must grow
+```
+
+It prints one line, `settings:machines: front +A, covered +B, after close C (was D), closed +E`,
+and PASS or FAIL. `--max-growth N` fails a run where either open phase adds more than N, closing
+leaves more than were there, or the closed window adds any; a Settings window has a default limit.
+`--min-growth N` instead fails only when both open phases add fewer than N, to prove that an old
+build reproduces the leak: 20 is the calibrated value at the default 25 s, well under what the
+leaking Settings window gained per phase. That build must already know the launch variables.
+A run whose first count finds no registrations at all fails in every mode: an open window always
+has some, so `heap` must be naming them differently.
+
+It may run beside the installed AgentBoard: the copy has a unique name (so its own defaults
+domain), a temporary `HOME` and `AGENTBOARD_HOME`, `AGENTBOARD_NO_HOTKEY=1` and
+`AGENTBOARD_OPEN_AT_LAUNCH=<window>` ([launch variables](REFERENCE.md#building-the-app)), and
+the script only signals, inspects or closes processes it started. It needs Accessibility
+permission for the terminal, shows a second menu bar icon and takes the focus once, for about a
+minute and a half; the run fails if the copy loses the focus during the front phase. The fixture
+has no paired Macs in Settings → Machines, so paired-Mac heartbeats are covered by
+`MachinesModelTests`, not by this script. Output goes to
+`app/build/leak/measure-window-leak.log`, with each count's `heap` summary next to it.
 
 ### Regenerating the screenshots
 

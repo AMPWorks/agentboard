@@ -5,7 +5,12 @@ import SwiftUI
 
 /// Settings → Advanced: CLI & Data, and Diagnostics.
 struct SettingsAdvancedPane: View {
-    @ObservedObject var store: SnapshotStore
+    /// Not observed (see `SettingsView.store`).
+    let store: SnapshotStore
+    /// The Diagnostics rows, as of when the pane appeared or a window
+    /// of the app last became key.
+    @State private var logExists = false
+    @State private var hookErrors: HookErrorsInfo?
     @AppStorage(AgentBoardCLI.pathDefaultsKey) private var cliPath: String = ""
     @AppStorage(AgentBoardCLI.useFixtureDefaultsKey) private var useFixture: Bool = false
     @AppStorage(AgentBoardCLI.fixturePathDefaultsKey) private var fixturePath: String = ""
@@ -40,11 +45,11 @@ struct SettingsAdvancedPane: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Button(SettingsCatalog.openLog.label) { store.revealLog() }
-                    .disabled(!store.logFileExists)
+                    .disabled(!logExists)
                     .help(SettingsCatalog.openLog.help)
-                    .settingsAnchor(SettingsCatalog.openLog, standingIn: store.hookErrorsLogInfo == nil)
+                    .settingsAnchor(SettingsCatalog.openLog, standingIn: hookErrors == nil)
                 // Only when the hook has logged a failure.
-                if let info = store.hookErrorsLogInfo {
+                if let info = hookErrors {
                     HStack {
                         Text("hook-errors.log: \(Self.byteCount(info.size)), last written \(Self.relative(info.modified))")
                             .font(.caption)
@@ -59,6 +64,21 @@ struct SettingsAdvancedPane: View {
                 SettingsSectionHeader("Diagnostics", topic: .diagnostics)
             }
         }
+        // Emits on appear and when the directory resolves, before the
+        // property is set, so read the files from the emitted value. Each
+        // render subscribes again: assign only a change, or it would loop.
+        .onReceive(store.$dataDirectory.removeDuplicates()) { readFiles(in: $0) }
+        // A log written while the pane shows appears on coming back to it.
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            readFiles(in: store.dataDirectory)
+        }
+    }
+
+    private func readFiles(in directory: String?) {
+        let exists = SnapshotStore.logFileExists(in: directory)
+        if exists != logExists { logExists = exists }
+        let errors = SnapshotStore.hookErrorsInfo(in: directory)
+        if errors != hookErrors { hookErrors = errors }
     }
 
     private static func byteCount(_ bytes: Int64) -> String {

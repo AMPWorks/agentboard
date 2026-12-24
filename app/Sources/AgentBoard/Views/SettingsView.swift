@@ -10,7 +10,10 @@ import SwiftUI
 /// selected tab; picking one goes to its tab and highlights its row
 /// (`SettingsNavigator`).
 struct SettingsView: View {
-    @ObservedObject var store: SnapshotStore
+    /// Not observed, here or in the panes: the store publishes on every
+    /// poll, and each re-render of an open window adds observation
+    /// registrations SwiftUI keeps until it closes (`MachinesModel`).
+    let store: SnapshotStore
     @ObservedObject private var navigator = SettingsNavigator.shared
     @FocusState private var searchFocused: Bool
     /// The Settings window, so opening it can leave nothing focused.
@@ -98,7 +101,7 @@ struct SettingsView: View {
         case .notifications: SettingsNotificationsPane()
         case .machines:
             SettingsPane(tab: .machines) {
-                MachinesSettingsSection(store: store)
+                MachinesSettingsSection(store: store, machines: store.machines)
             }
         case .advanced: SettingsAdvancedPane(store: store)
         }

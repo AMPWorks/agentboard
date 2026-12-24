@@ -61,13 +61,17 @@ final class SnapshotStore: ObservableObject {
 
     /// `<data dir>/agentboard.log`, once the data directory is resolved.
     /// Settings → Advanced → Diagnostics and the gear menu's Open Log reveal it.
-    var logFileURL: URL? {
-        dataDirectory.map { URL(fileURLWithPath: $0).appendingPathComponent("agentboard.log") }
+    var logFileURL: URL? { Self.logFileURL(in: dataDirectory) }
+
+    private static func logFileURL(in directory: String?) -> URL? {
+        directory.map { URL(fileURLWithPath: $0).appendingPathComponent("agentboard.log") }
     }
 
     /// Whether `logFileURL` exists yet (nothing has logged before it does).
-    var logFileExists: Bool {
-        logFileURL.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+    var logFileExists: Bool { Self.logFileExists(in: dataDirectory) }
+
+    static func logFileExists(in directory: String?) -> Bool {
+        logFileURL(in: directory).map { FileManager.default.fileExists(atPath: $0.path) } ?? false
     }
 
     /// Reveals agentboard.log in Finder.
@@ -77,19 +81,21 @@ final class SnapshotStore: ObservableObject {
     }
 
     /// `<data dir>/hook-errors.log`, the hook's own failure log.
-    var hookErrorsLogURL: URL? {
-        dataDirectory.map { URL(fileURLWithPath: $0).appendingPathComponent("hook-errors.log") }
+    var hookErrorsLogURL: URL? { Self.hookErrorsLogURL(in: dataDirectory) }
+
+    private static func hookErrorsLogURL(in directory: String?) -> URL? {
+        directory.map { URL(fileURLWithPath: $0).appendingPathComponent("hook-errors.log") }
     }
 
-    /// hook-errors.log's size in bytes and last write, or nil when it is
-    /// missing or empty (Settings → Advanced → Diagnostics shows a row only then).
-    var hookErrorsLogInfo: (size: Int64, modified: Date)? {
-        guard let url = hookErrorsLogURL,
+    /// hook-errors.log's size and last write, or nil when it is missing or
+    /// empty (Settings → Advanced → Diagnostics shows a row only then).
+    static func hookErrorsInfo(in directory: String?) -> HookErrorsInfo? {
+        guard let url = hookErrorsLogURL(in: directory),
               let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
               let size = (attributes[.size] as? NSNumber)?.int64Value, size > 0,
               let modified = attributes[.modificationDate] as? Date
         else { return nil }
-        return (size, modified)
+        return HookErrorsInfo(size: size, modified: modified)
     }
 
     /// Reveals hook-errors.log in Finder.
@@ -116,10 +122,9 @@ final class SnapshotStore: ObservableObject {
     /// The latest snapshot as the CLI sent it, before Settings → Machines'
     /// "Show sessions from other machines" filter.
     private var rawSnapshot: Snapshot = .empty
-    /// Paired Macs, this Mac's pairing code and Remote Login status, for
-    /// Settings → Machines (`refreshPeers`).
-    @Published private(set) var peersInfo: PeersInfo?
-    @Published private(set) var peersError: String?
+    /// What Settings → Machines shows (`refreshPeers`), an object of its
+    /// own so that pane does not observe this store.
+    let machines = MachinesModel()
     private var pollTask: Task<Void, Never>?
     private var linksTask: Task<Void, Never>?
     private var pathsTask: Task<Void, Never>?
@@ -400,13 +405,14 @@ final class SnapshotStore: ObservableObject {
 
     // MARK: - Machines (Settings → Machines)
 
-    /// Reloads `peersInfo` (`agentboard peers list --json`).
+    /// Reloads `machines` (`agentboard peers list --json`).
     func refreshPeers() async {
         do {
-            peersInfo = try await cli.peersList()
-            peersError = nil
+            let info = try await cli.peersList()
+            machines.update(info: info, sessions: snapshot.sessions)
+            machines.setError(nil)
         } catch {
-            peersError = error.localizedDescription
+            machines.setError(error.localizedDescription)
             log.error("peers list failed: \(error.localizedDescription, privacy: .public)")
         }
     }
@@ -423,13 +429,13 @@ final class SnapshotStore: ObservableObject {
         log.notice("action \(name, privacy: .public)")
         do {
             try await change()
-            peersError = nil
+            machines.setError(nil)
             await refreshPeers()
             await refresh()
             return nil
         } catch {
             let message = error.localizedDescription
-            peersError = message
+            machines.setError(message)
             log.error("action \(name, privacy: .public) failed: \(message, privacy: .public)")
             await refreshPeers()
             return message
@@ -579,4 +585,10 @@ struct VisibleSurfaces: Equatable {
     mutating func set(_ surface: Surface, visible: Bool) {
         if visible { shown.insert(surface) } else { shown.remove(surface) }
     }
+}
+
+/// hook-errors.log's size in bytes and last write.
+struct HookErrorsInfo: Equatable, Sendable {
+    let size: Int64
+    let modified: Date
 }

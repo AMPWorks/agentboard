@@ -6,8 +6,12 @@ import SwiftUI
 @main
 struct AgentBoardApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var store = SnapshotStore()
-    @StateObject private var attention = AttentionController()
+    // @State, not a StateObject: it keeps one instance alive without
+    // observing it. Observing here would re-evaluate `body`, and so rebuild
+    // every window's content, on each store publish and flash phase; the
+    // views that need to follow these objects observe them themselves.
+    @State private var store = SnapshotStore()
+    @State private var attention = AttentionController()
 
     var body: some Scene {
         MenuBarExtra {
@@ -62,7 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         (Appearance(rawValue: stored) ?? .system).apply()
 
         HotKeyManager.shared.onHotKey = { DashboardWindowController.toggle() }
-        HotKeyManager.shared.register()
+        if LaunchOptions.current.registersHotKey { HotKeyManager.shared.register() }
     }
 
     @MainActor

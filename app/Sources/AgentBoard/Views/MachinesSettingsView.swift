@@ -33,9 +33,40 @@ enum MachinesDisplay {
             text += ": \(error)"
         }
         if peer.status == "online", let skew = peer.clockSkewSecs, abs(skew) > 60 {
-            text += " (its clock is \(Int(abs(skew)))s \(skew > 0 ? "ahead" : "behind"))"
+            // To 10 s: each heartbeat measures it anew, a little off.
+            let shown = Int((abs(skew) / 10).rounded()) * 10
+            text += " (its clock is about \(shown)s \(skew > 0 ? "ahead" : "behind"))"
         }
         return text
+    }
+
+    /// Everything of a `PeersInfo` the pane shows, for `MachinesModel`: two
+    /// polls with equal keys look the same on screen. An online Mac's
+    /// last-seen time, session count and clock skew change on every
+    /// heartbeat and reach the pane only through its status text.
+    struct ScreenKey: Equatable, Sendable {
+        /// With the per-heartbeat fields blanked.
+        let info: PeersInfo
+        /// `statusText` by peer id.
+        let status: [String: String]
+        /// `PeerKeysDisplay.oldWindowsText` by peer id: its session titles
+        /// come from the board, not from `info`.
+        let oldWindows: [String: String]
+    }
+
+    static func screenKey(_ info: PeersInfo, sessions: [Session], now: Date) -> ScreenKey {
+        var blanked = info
+        for index in blanked.peers.indices {
+            blanked.peers[index].lastSeenAt = nil
+            blanked.peers[index].sessionCount = 0
+            blanked.peers[index].clockSkewSecs = nil
+        }
+        func byID(_ text: (Peer) -> String?) -> [String: String] {
+            Dictionary(info.peers.compactMap { peer in text(peer).map { (peer.id, $0) } },
+                       uniquingKeysWith: { first, _ in first })
+        }
+        return ScreenKey(info: blanked, status: byID { statusText($0, now: now) },
+                         oldWindows: byID { PeerKeysDisplay.oldWindowsText($0, sessions: sessions) })
     }
 
     /// A Bonjour name, which resolves only on the same network.
@@ -114,7 +145,10 @@ enum MachinesDisplay {
 /// Settings → Machines: this Mac's name and pairing code, Remote Login,
 /// the paired Macs, the share level and the two display toggles.
 struct MachinesSettingsSection: View {
-    @ObservedObject var store: SnapshotStore
+    /// For actions only: observing the store would re-render the pane on
+    /// every poll (see `MachinesModel`).
+    let store: SnapshotStore
+    @ObservedObject var machines: MachinesModel
     @AppStorage(SettingsKeys.showRemoteSessions) private var showRemote: Bool = true
     @AppStorage(SettingsKeys.notifyRemoteSessions) private var notifyRemote: Bool = true
     @AppStorage(SettingsKeys.groupPopoverByMachine) private var groupByMachine: Bool = true
@@ -128,15 +162,17 @@ struct MachinesSettingsSection: View {
 
     var body: some View {
         Section {
-            if let info = store.peersInfo {
+            if let info = machines.info {
                 thisMac(info)
                 let chips = MachineChip.labels(for: info.peers.map { Machine(id: $0.id, name: $0.name) })
                 ForEach(info.peers) { peer in
-                    PeerRow(peer: peer, own: info.keys, chip: chips[peer.id] ?? MachineChip.initial(peer.name),
+                    PeerRow(peer: peer, status: machines.status(of: peer.id),
+                            oldWindows: machines.oldWindows(of: peer.id), own: info.keys,
+                            chip: chips[peer.id] ?? MachineChip.initial(peer.name),
                             store: store, remove: { removing = peer })
                         .settingsAnchor(SettingsCatalog.pairedMachines, scrolls: false)
                 }
-            } else if let error = store.peersError {
+            } else if let error = machines.error {
                 Text(error).font(.caption).foregroundStyle(.red)
             } else {
                 Text("Loading…").font(.caption).foregroundStyle(.secondary)
@@ -144,7 +180,7 @@ struct MachinesSettingsSection: View {
             HStack {
                 Button(SettingsCatalog.addMachine.label) { showingAdd = true }
                     .help(SettingsCatalog.addMachine.help)
-                    .settingsAnchor(SettingsCatalog.addMachine, standingIn: store.peersInfo?.peers.isEmpty ?? true)
+                    .settingsAnchor(SettingsCatalog.addMachine, standingIn: machines.info?.peers.isEmpty ?? true)
                 Spacer()
             }
             Toggle(SettingsCatalog.showRemoteSessions.label, isOn: $showRemote)
@@ -167,7 +203,7 @@ struct MachinesSettingsSection: View {
             Text("Each Mac pulls the others' boards over ssh (Remote Login): pair in both directions. Being allowed to open sessions on a Mac is shell access as you there.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            if let error = store.peersError, store.peersInfo != nil {
+            if let error = machines.error, machines.info != nil {
                 Text(error).font(.caption).foregroundStyle(.red)
             }
         } header: {
@@ -181,7 +217,7 @@ struct MachinesSettingsSection: View {
             // Status changes (a Mac going offline) show while Settings is open.
             while !Task.isCancelled {
                 await store.refreshPeers()
-                if name.isEmpty, let info = store.peersInfo { name = info.machine.name }
+                if name.isEmpty, let info = machines.info { name = info.machine.name }
                 try? await Task.sleep(for: .seconds(5))
             }
         }
@@ -341,11 +377,16 @@ private struct KeyLines: View {
 /// One paired Mac: status, its keys, editable host, the allow-opening switch, Remove.
 private struct PeerRow: View {
     let peer: Peer
+    /// `MachinesDisplay.statusText`, as of the last poll that changed it.
+    let status: String
+    /// `PeerKeysDisplay.oldWindowsText`, likewise.
+    let oldWindows: String?
     /// This Mac's own keys, which decide what it can do with the peer's.
     let own: OwnKeys?
     /// The Mac's chip label, as its rows show it.
     let chip: String
-    @ObservedObject var store: SnapshotStore
+    /// Not observed: for actions only.
+    let store: SnapshotStore
     let remove: () -> Void
     @State private var host = ""
     @State private var alias = ""
@@ -366,15 +407,15 @@ private struct PeerRow: View {
                     .controlSize(.small)
                     .help("Stop syncing with \(peer.name) and remove its key from this Mac")
             }
-            Text(MachinesDisplay.statusText(peer))
+            Text(status)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             KeyLines(text: PeerKeysDisplay.rowText(peer, own: own),
                      fingerprints: PeerKeysDisplay.fingerprints(key: peer.keys?.key.fingerprint,
                                                                 hostKey: peer.keys?.hostKey.fingerprint))
-            if let windows = PeerKeysDisplay.oldWindowsText(peer, sessions: store.snapshot.sessions) {
-                Text(windows)
+            if let oldWindows {
+                Text(oldWindows)
                     .font(.caption)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -441,7 +482,7 @@ private struct PeerRow: View {
 
 /// Paste a pairing code, check the name and fingerprint, confirm.
 private struct AddMachineSheet: View {
-    @ObservedObject var store: SnapshotStore
+    let store: SnapshotStore
     @Binding var isPresented: Bool
     @State private var code = ""
     @State private var preview: PeerPreview?
