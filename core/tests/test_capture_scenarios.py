@@ -148,6 +148,25 @@ class CaptureScenariosTest(unittest.TestCase):
         for name in ("machines-flat", "machines-filtered", "machines-narrow"):
             self.assertEqual(fixtures[name], snap)
 
+    def test_the_readme_machines_board_mixes_local_live_and_offline_rows(self):
+        snap = self.fixtures()["readme-machines"]
+        rows = snap["sessions"]
+        self.assertTrue(any(s["machine"] is None for s in rows))
+        self.assertTrue(any(s["machine"] and not s["stale"] for s in rows))
+        self.assertTrue(any(s["machine"] and s["stale"] for s in rows))
+        needs_you = [s for s in rows if s["state"] == "needs_you"]
+        self.assertTrue(any(s["machine"] is None for s in needs_you))
+        self.assertTrue(any(s["machine"] and not s["stale"] for s in needs_you))
+        # Offline rows are left out of the counts, as the CLI does.
+        live = [s for s in rows if not s["stale"]]
+        self.assertEqual(sum(snap["counts"].values()), len(live))
+        by_peer = {p["id"]: p for p in snap["peers"]}
+        self.assertEqual({s["machine"]["id"] for s in rows if s["machine"]}, set(by_peer))
+        for peer_id, peer in by_peer.items():
+            theirs = [s for s in rows if s["machine"] and s["machine"]["id"] == peer_id]
+            self.assertEqual(peer["session_count"], len(theirs))
+            self.assertTrue(all(s["stale"] == (peer["status"] == "offline") for s in theirs))
+
     def test_only_filters_by_name(self):
         out = Path(self.tmp.name) / "only"
         self.assertEqual(self.mod.main([str(SAMPLE), str(out), "--only", "^empty$"]), 0)

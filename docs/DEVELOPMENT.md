@@ -129,7 +129,8 @@ every permission mode, the "Snapshot failed" banner, and `bright-backdrop` (a mi
 long paths, an offline Mac's faded rows and the usage footer over a plain white window), and
 paired Macs: `machines` (grouped by machine, the default), `machines-flat` (the same board with
 `groupPopoverByMachine` off), `machines-filtered` (the query `machine:mini`) and `machines-narrow`
-(320 points, where the long Mac name's sub-header truncates), each in
+(320 points, where the long Mac name's sub-header truncates), and `readme-machines` (a smaller
+board for the README, with this Mac's, a live Mac's and an offline Mac's rows in view), each in
 light and dark. It builds the
 fixtures with `scripts/capture_scenarios.py` from `app/Fixtures/snapshot.json` (time-shifted to
 now, so only fixture projects appear), runs the bare binary under a unique name with an empty
@@ -200,7 +201,7 @@ has no paired Macs in Settings → Machines, so paired-Mac heartbeats are covere
 ### Regenerating the screenshots
 
 The README's images live in `docs/images/`: `<name>-light.png` and `<name>-dark.png` for
-`popover`, `dashboard`, `session-row`, `settings` and `menu-bar-icon`. Each light/dark pair has
+`popover`, `machines`, `dashboard`, `session-row`, `settings` and `menu-bar-icon`. Each light/dark pair has
 the same pixel size, the long side is at most 1600 px, and each file stays under 1 MB (aim for
 400 KB). The README shows each pair with a `<picture>` element, the dark file as a
 `prefers-color-scheme: dark` source and the light one as the fallback `<img>`, whose `width` is
@@ -227,7 +228,7 @@ token can appear:
 
 For the popover alone, `scripts/capture-popover.sh --only '^readme-popover'` covers steps 1 to 4
 and 8 (it saves the panel without its shadow, at the README's width, with closed and merged PRs
-shown); the manual steps below cover the other windows.
+shown), and `--only '^readme-machines'` does the same for `machines`; the manual steps below cover the other windows.
 
 3. Note the defaults domains (`defaults domains | tr ',' '\n' | sed 's/^ //' | sort`), then launch
    the bare binary against an empty data directory:
