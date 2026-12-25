@@ -1415,3 +1415,29 @@ Discovery: a bare binary has no `LSUIElement`, so macOS treats it as background-
 activates it. The new development-only `AGENTBOARD_OPEN_AT_LAUNCH` makes it an accessory app
 first. System Events never reports an accessory app as `frontmost`, even while it is active, so
 the script asks LaunchServices (`lsappinfo front`).
+
+## 2026-12-25 21:12:37 UTC — The README covers paired Macs: setup, what is shared, what access they get
+
+The README described peer sync in one Features paragraph, and its privacy section still said
+that everything recorded stays on the Mac and that only `refresh-links` uses the network. Both are
+untrue once a Mac is paired. It now says plainly what pairing does by default: every paired Mac
+receives the full board data, prompts and last replies included, until **Share with other
+machines** is lowered, and **Allow opening sessions on this Mac** starts on, which amounts to
+shell access. The defaults themselves did not change; the point is that a reader learns them
+before pairing rather than from the reference. Setup became a section of its own, so the nav, the
+requirements and the privacy text can link to it, and the lines pairing adds to
+`~/.ssh/authorized_keys` are listed under Install and Uninstall.
+
+The section's picture is a capture scenario of its own, `readme-machines`. The sample fixture has
+remote rows, but below the fold, and moving them up would have changed a fixture that other tests
+and captures use. The existing `machines` scenario is a layout stress case (a long Mac name, a row
+crowded with pull requests) that needs scrolling. The dashboard image still predates remote rows:
+it has no script, and its remote rows would sit low in the list.
+
+Three models then reviewed the whole README against the code. Beyond the new text, they found
+older claims that had drifted: the state table's order was not the real precedence, the
+`agentboard` commands it offered are not on the `PATH`, and OpenSSH 10 needs macOS 26 rather than
+the app's minimum of macOS 14. The menu bar shows one number, not two: a small probe confirmed
+that a `MenuBarExtra` label draws only its first `Text`, so the dimmer Review count that
+`MenuBarLabel` builds never appears next to an urgent one. The README describes what is on screen;
+fixing the label is left as separate work. Settings and Features were cut to what a new user needs.

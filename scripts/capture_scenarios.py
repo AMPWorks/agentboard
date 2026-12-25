@@ -276,6 +276,24 @@ def scenarios(sample):
     for session in machines["sessions"]:
         if session["stale"]:
             machines["counts"][session["state"]] -= 1
+    # The README's machines-light/-dark.png: a board small enough that this
+    # Mac's, the Mac mini's and the offline Studio's groups all show without
+    # scrolling (no long-named Mac, a layout stress case).
+    readme_machines = board.snapshot([
+        board.session(0, "needs_you"),
+        remote(board.session(1, "needs_you", tool="claude"), mini, remote_open="screen"),
+        board.session(2, "running"),
+        remote(board.session(3, "running", tool="claude", tmux_session="mini-dev", tmux=True), mini),
+        remote(board.session(6, "running"), studio, stale=True),
+    ])
+    readme_machines["machine"] = dict(machines["machine"])
+    readme_machines["peers"] = [dict(p, session_count=2 if p["id"] == mini["id"] else 1)
+                                for p in machines["peers"] if p["id"] != long_name["id"]]
+    for session in readme_machines["sessions"]:
+        if session["stale"]:
+            readme_machines["counts"][session["state"]] -= 1
+    add("readme-machines", readme_machines, ["popoverAutoWidth=bool:false", "popoverWidth=float:430",
+                                             "popoverHeight=float:420"])
     # Grouped by machine (the default): this Mac first in each section, then
     # each other Mac under its sub-header.
     add("machines", machines, fixed)

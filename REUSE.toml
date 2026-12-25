@@ -2,7 +2,7 @@ version = 1
 
 # BEGIN copyright-audit (managed; edit .copyright.toml, then run apply)
 [[annotations]]
-path = ["*.md", "**/*.md", "*.json", "**/*.json", "*.gitignore", "**/*.gitignore", "NOTICE", "core/tests/fixtures/stop-corpus.jsonl", "docs/images/dashboard-dark.png", "docs/images/dashboard-light.png", "docs/images/menu-bar-icon-dark.png", "docs/images/menu-bar-icon-light.png", "docs/images/popover-dark.png", "docs/images/popover-light.png", "docs/images/session-row-dark.png", "docs/images/session-row-light.png", "docs/images/settings-dark.png", "docs/images/settings-light.png"]
+path = ["*.md", "**/*.md", "*.json", "**/*.json", "*.gitignore", "**/*.gitignore", "NOTICE", "core/tests/fixtures/stop-corpus.jsonl", "docs/images/dashboard-dark.png", "docs/images/dashboard-light.png", "docs/images/machines-dark.png", "docs/images/machines-light.png", "docs/images/menu-bar-icon-dark.png", "docs/images/menu-bar-icon-light.png", "docs/images/popover-dark.png", "docs/images/popover-light.png", "docs/images/session-row-dark.png", "docs/images/session-row-light.png", "docs/images/settings-dark.png", "docs/images/settings-light.png"]
 precedence = "closest"
 SPDX-FileCopyrightText = "2026 AMP Works, LLC"
 SPDX-License-Identifier = "Apache-2.0"
