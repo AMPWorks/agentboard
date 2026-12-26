@@ -136,7 +136,9 @@ fi
 # A unique executable name: a bundle-less binary's defaults domain is its name.
 DOMAINS_BEFORE="$(defaults domains | tr ',' '\n' | sed 's/^ *//')"
 NAME="AgentBoardLeak$$"
-while printf '%s\n' "$DOMAINS_BEFORE" | grep -qx "$NAME"; do NAME="AgentBoardLeak$$-$RANDOM"; done
+# Not a pipe into grep -q: it stops reading at the match, and under pipefail
+# the writer's SIGPIPE would then turn that match into "no such domain".
+while grep -qx "$NAME" <<<"$DOMAINS_BEFORE"; do NAME="AgentBoardLeak$$-$RANDOM"; done
 APP="$WORK_DIR/bin/$NAME"
 TEMP_ROOT=""
 APP_PID=""

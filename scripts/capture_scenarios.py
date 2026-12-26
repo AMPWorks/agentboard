@@ -20,6 +20,11 @@ session is built from app/Fixtures/snapshot.json, so only its fixture
 projects, branches and titles can appear. Stdlib only, Python 3.9+.
 
     capture_scenarios.py FIXTURE OUT_DIR [--only REGEX] [--list]
+    capture_scenarios.py FIXTURE OUT_DIR --dashboard
+
+With --dashboard it writes only OUT_DIR/readme-dashboard.json, the board
+scripts/capture-dashboard.sh shows in the dashboard window, and prints the
+key of the session to select there.
 """
 
 import argparse
@@ -59,6 +64,13 @@ MIX = ["needs_you", "running", "review", "running", "interrupted", "done", "unco
 MODES = ["plan", "acceptEdits", "auto", "dontAsk", "bypassPermissions", "default", None]
 
 
+# The other Macs of the peer sync boards.
+MINI = {"id": "5f1c2a7e-3b4d-4c8e-9a61-2d7b8e0c4f19", "name": "Mac mini"}
+STUDIO = {"id": "0c9d8e7f-6a5b-4c3d-9e2f-1a0b9c8d7e6f", "name": "Studio"}
+# "Fix missing counter switch case", the README's selected dashboard row.
+DASHBOARD_SELECTION = "claude:sess-review-2"
+
+
 def parse_ts(text):
     return dt.datetime.strptime(text[:19], "%Y-%m-%dT%H:%M:%S")
 
@@ -70,6 +82,14 @@ def shift_to_now(text, generated_at):
     return re.sub(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z",
                   lambda m: (parse_ts(m.group(1)) + delta).strftime("%Y-%m-%dT%H:%M:%S")
                   + (m.group(2) or "") + "Z", text)
+
+
+def remote(session, machine, stale=False, remote_open="tmux"):
+    """Turns a local session into `machine`'s, in place."""
+    session.update(key="%s@%s" % (session["key"], machine["id"]), machine=dict(machine),
+                   stale=stale, remote_open=remote_open, resume_command=None,
+                   can_focus=remote_open is not None)
+    return session
 
 
 class Board:
@@ -130,6 +150,32 @@ class Board:
 
     def mixed(self, count):
         return self.snapshot([self.session(i, MIX[i % len(MIX)]) for i in range(count)])
+
+
+def readme_dashboard(sample):
+    """The README's dashboard-light/-dark.png: the sample's sessions, with one
+    in Needs you on the live Mac mini and one in Review on the offline Studio,
+    so both kinds of remote row are near the top of the list."""
+    snap = copy.deepcopy(sample)
+    for session in snap["sessions"]:
+        if session["key"] == "codex:sess-needsyou-3":
+            remote(session, MINI, remote_open="screen")
+        elif session["key"].startswith("codex:sess-mini-review@"):
+            session["key"] = session["key"].split("@")[0]
+            remote(session, STUDIO, stale=True, remote_open="resume")
+    for state in snap["counts"]:
+        if state not in ("notes", "denials"):
+            # An offline Mac's rows are left out, as the CLI does.
+            snap["counts"][state] = sum(1 for s in snap["sessions"]
+                                        if s["state"] == state and not s["stale"])
+    mini = next(p for p in snap["peers"] if p["id"] == MINI["id"])
+    mini["session_count"] = sum(1 for s in snap["sessions"]
+                                if s["machine"] and s["machine"]["id"] == MINI["id"])
+    snap["peers"].append(dict(
+        mini, id=STUDIO["id"], name=STUDIO["name"], host="studio.local", status="offline",
+        last_seen_at=Board(sample).ts(95), session_count=1,
+        error="not reachable (asleep, or on another network)"))
+    return snap
 
 
 LONG = ("Investigate why the nightly rollup double-counts late events after the "
@@ -239,15 +285,8 @@ def scenarios(sample):
     ]), fixed)
     # Peer sync: this Mac's rows next to a live Mac mini (one in tmux, one
     # needing you) and its offline, dimmed rows.
-    mini = {"id": "5f1c2a7e-3b4d-4c8e-9a61-2d7b8e0c4f19", "name": "Mac mini"}
-    studio = {"id": "0c9d8e7f-6a5b-4c3d-9e2f-1a0b9c8d7e6f", "name": "Studio"}
+    mini, studio = MINI, STUDIO
     long_name = {"id": "3e8a1f5c-9d2b-4a7e-b6c0-8f1d2e3a4b5c", "name": "Work MacBook Pro 16-inch 2022"}
-
-    def remote(session, machine, stale=False, remote_open="tmux"):
-        session.update(key="%s@%s" % (session["key"], machine["id"]), machine=dict(machine),
-                       stale=stale, remote_open=remote_open, resume_command=None,
-                       can_focus=remote_open is not None)
-        return session
 
     machines = board.snapshot([
         board.session(0, "needs_you"),
@@ -327,9 +366,18 @@ def main(argv):
     parser.add_argument("--only", help="regex on scenario names")
     parser.add_argument("--appearances", default="light,dark")
     parser.add_argument("--list", action="store_true", help="print the names only")
+    parser.add_argument("--dashboard", action="store_true",
+                        help="write only the README dashboard's fixture and print the key to select")
     args = parser.parse_args(argv)
 
     sample = json.loads(Path(args.fixture).read_text())
+    if args.dashboard:
+        out = Path(args.out_dir)
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "readme-dashboard.json").write_text(
+            shift_to_now(json.dumps(readme_dashboard(sample), indent=1), sample["generated_at"]))
+        print(DASHBOARD_SELECTION)
+        return 0
     chosen = [s for s in scenarios(sample) if not args.only or re.search(args.only, s[0])]
     appearances = [a for a in args.appearances.split(",") if a]
     if args.list:

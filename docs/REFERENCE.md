@@ -4,7 +4,10 @@ A local-only macOS menu bar dashboard showing the state of every Claude Code and
 session on this Mac: what needs you, what has output to review, what is running, and what
 older work is still unconcluded.
 
-Everything lives on your Mac. There is no server, no account, and no telemetry.
+There is no server, no account and no telemetry. What AgentBoard records stays in its data
+directory on your Mac, except what goes to Macs you pair ([What is shared](#what-is-shared)), to
+the model to title sessions, and to any provider commands you add
+([Links & integrations](#links--integrations)).
 
 This is the full reference, for maintainers, agents and anyone who wants every detail of how
 AgentBoard behaves. [README.md](../README.md) is the overview for new users,
@@ -45,6 +48,9 @@ Xcode Command Line Tools / `swift` are optional, not a hard requirement: if eith
 `install.sh` prints a warning, skips the app build and install step on its own (you don't need to
 pass `--no-app` yourself), and still exits 0 — hooks and backfill are installed normally, you just
 get no menu bar app. Install Xcode Command Line Tools and re-run `install.sh` later to add it.
+Command Line Tools older than 16 are different: they are found, but can't build the app (it needs
+Swift 6), so the install stops with an error at that step, before the hooks and the backfill. Update
+them in Software Update, or pass `--no-app`.
 
 `install.sh` looks for an interpreter in this order: `AGENTBOARD_PYTHON3` (an explicit path, if
 set), then `python3`, then `python3.14`, `python3.13`, `python3.12`, `python3.11` on `PATH`, taking
@@ -146,6 +152,11 @@ in place:
   want it reverted. A `config.toml` that `--enable-codex-hooks` created (none existed before, so
   there is no backup) is deleted, but only while it still holds nothing but that setting.
 - The data directory is left in place unless you pass `--purge-data`.
+- Paired Macs' lines are removed from this Mac's `~/.ssh/authorized_keys`, and no other key is
+  touched. Remote Login stays on if you turned it on for pairing. The other Macs are not told: each
+  still lists this one until you click **Remove** next to it in Settings → Machines there, and
+  shows its last-known sessions until then or for `peer_stale_days` (default 7).
+- An app installed with `--prefix DIR` is found only when `uninstall.sh` gets the same `--prefix`.
 
 Both scripts resolve all paths relative to the repository they live in — there's nothing to edit
 for a different checkout location or a different Mac.
@@ -153,7 +164,9 @@ for a different checkout location or a different Mac.
 Hooks never run against this repo checkout directly. `install.sh` copies `core/` into a stable
 location (default `~/.local/share/agentboard/core`, overridable via `AGENTBOARD_CORE_DIR`) and
 that copy is what hooks, `install-hooks`, and `backfill` actually run from — so a code edit here
-only takes effect once you re-run `scripts/install.sh`. This is separate from `$AGENTBOARD_HOME`
+only takes effect once you re-run `scripts/install.sh`. The installed CLI is
+`~/.local/share/agentboard/core/bin/agentboard`. It is not put on your `PATH`, so give the full
+path wherever this file says to run `agentboard …` yourself. This is separate from `$AGENTBOARD_HOME`
 (the data dir, see [Data](#data) below); the default avoids the space in "Application Support" because hook
 commands run through a shell.
 
@@ -238,7 +251,7 @@ The app reads these environment variables at launch, for development only:
 | --- | --- |
 | `AGENTBOARD_USE_FIXTURE=1` | Run on the bundled sample snapshot instead of the CLI. |
 | `AGENTBOARD_FIXTURE_PATH` | Run on this snapshot JSON file instead of the CLI. |
-| `AGENTBOARD_OPEN_AT_LAUNCH` | Open a window at launch: `settings`, `settings:<tab>` (`general`, `menuBar`, `notifications`, `machines` or `advanced`) or `dashboard`. Any other value opens nothing. |
+| `AGENTBOARD_OPEN_AT_LAUNCH` | Open a window at launch: `settings`, `settings:<tab>` (`general`, `menuBar`, `notifications`, `machines` or `advanced`), `dashboard`, or `dashboard:<session key>` to also select that session (the `key` in `snapshot --json`). Any other value opens nothing. |
 | `AGENTBOARD_NO_HOTKEY=1` | Don't register the ⌃⌥⌘A hotkey, so a second copy can run beside the installed app. |
 
 ## Data
@@ -464,9 +477,22 @@ without `--dry-run`).
 
 `agentboard snapshot [--json] [--all]` is the one thing the Swift app (and anything else) needs
 to poll. It never touches the network and runs in well under 500 ms even with a few thousand
-sessions. Each session is assigned exactly one `state`, in priority order:
+sessions. Each session is assigned exactly one `state`. The first of these that applies wins, so
+`done`, `running`, `review` and `unconcluded` each come up more than once:
 
-`done` → `snoozed` → `needs_you` → `interrupted` → `review` → `running` → `unconcluded`
+1. You marked it done: `done`.
+2. A snooze that has not run out: `snoozed`.
+3. It is blocked on you: `needs_you`.
+4. It is in the middle of a turn: `running`, or `interrupted` once its process died or went quiet
+   (`unconcluded` when that was over 24 hours ago).
+5. A PR it opened awaits you: `review`.
+6. You reopened it after it had ended: `unconcluded`.
+7. Its PRs are merged or closed, or a link reported `DONE`: `done`.
+8. It has ended: `done` after a clean exit with no todos left open, else `unconcluded`.
+9. Its last turn left background tasks running: `running`.
+10. An open update, or a finished turn that makes it your turn, under 24 hours old: `review`. A
+    loop session idling between ticks is `running` instead of "your turn".
+11. Anything else: `unconcluded`.
 
 (see `core/agentboard/reconcile.py` and [SPEC.md](../SPEC.md) for the exact rules — permission requests and
 failures mean `needs_you`, and so does an open `needs_you` note no newer prompt has answered (see
@@ -623,7 +649,8 @@ these generic mechanisms, all handled in `core/agentboard/links.py`:
    `$AGENTBOARD_HOME/inbox/*.json` shaped like
    `{"session": "tool:id" | null, "cwd": "...", "links": [...], "status": "...", "model": "...",
    "context_tokens": 51200, "context_at": "ISO 8601"}` (every field optional; `context_at`
-   defaults to when the file is read, and a time later than that is clamped to it). It's ingested (using the same session resolution) and
+   defaults to when the file is read, and a time later than that is clamped to it). It cannot set the
+   session's title; only `agentboard title` does. It's ingested (using the same session resolution) and
    deleted the next time `agentboard snapshot` runs.
 
 3. **Provider commands** — list external integrations in `$AGENTBOARD_HOME/config.json`:
@@ -632,8 +659,10 @@ these generic mechanisms, all handled in `core/agentboard/links.py`:
    {"providers": [{"name": "...", "command": ["..."]}]}
    ```
 
-   `agentboard refresh-links` runs every provider on each run (30s timeout each), passing the open sessions as JSON on
-   stdin, and reads back `[{"session": "tool:id", "links": [...]}]` from stdout. This is how a
+   `agentboard refresh-links` runs every provider on each run (30s timeout each), passing every session
+   not marked done as JSON on stdin (`session`, `cwd`, `branch`, `title` and `first_prompt` each, so
+   a provider sees titles, folders, branches and first prompts), and reads back
+   `[{"session": "tool:id", "links": [...]}]` from stdout. This is how a
    team-specific integration plugs in without any code in AgentBoard itself; see
    `examples/providers/` for a fully generic example (reads git trailers).
 
@@ -643,8 +672,11 @@ these generic mechanisms, all handled in `core/agentboard/links.py`:
 
 5. **Built-in generic detectors**, both optional and silently skipped if unavailable:
    - A GitHub PR for the session's current branch, via `gh pr list` — only if `gh` is installed,
-     and only during `refresh-links` (the one command allowed to touch the network). Results are
-     cached in the `links` table with the PR's head branch, creation and merge/close times; an
+     and only during `refresh-links`, never `snapshot`. (Besides `refresh-links`, only peer sync
+     uses the network: `peer-sync`, `peer-open`, and `focus`, `resume` and `mark` on a paired Mac's
+     session.)
+     Results are cached in the `links` table with the PR's head branch, creation and merge/close
+     times; an
      `OPEN` PR is re-checked after 15 minutes, `MERGED`/`CLOSED` never again, and a branch change
      looks again. Every other `OPEN` PR link a session has (one it reported from `main`, say) is
      re-checked by URL with `gh pr view` on the same schedule.
@@ -1075,8 +1107,10 @@ is waiting on you without opening the popover. One color for the whole board, fi
 | only `unconcluded` / closed `review`        | amber                                  |
 | nothing, or only `done` / `snoozed`         | the plain monochrome (template) glyph  |
 
-These are the same colors as the row dots and the dashboard legend. The counts next to the icon
-are unchanged: needs_you + interrupted, then a dimmer review count.
+These are the same colors as the row dots and the dashboard legend. Two counts follow the glyph:
+`needs_you` + `interrupted`, then `review` in a smaller, dimmer number. Each is left out when it is
+0. Glyph and counts are drawn as one image (`MenuBarIconRenderer.labelImage`), because macOS shows
+only one image and one plain title of a `MenuBarExtra` label.
 
 **Other Macs** (peer sync). Settings → Machines → **Other Macs in the menu bar icon** picks how
 sessions on paired Macs reach the icon:
@@ -1112,8 +1146,9 @@ Settings → Menu bar → Menu bar icon:
   (also stops on its own after that long), or *Never (until handled)*, which ignores opening
   AgentBoard and stops only when every flashing session has left `needs_you`.
 
-The colors are resolved for the system's light/dark setting, which is what the menu bar follows,
-not AgentBoard's own Appearance setting. The icon reacts within the 15 s background poll when
+The glyph's colors are resolved for the system's light/dark setting, not AgentBoard's own
+Appearance setting. The counts take the menu bar's own appearance, which can differ from both: over
+a dark wallpaper the bar stays dark in Light mode. The icon reacts within the 15 s background poll when
 nothing is open (usually sooner, via the data directory watcher).
 
 ## Notifications
@@ -1433,16 +1468,22 @@ the others' boards over ssh, which macOS ships with (Remote Login). Everything i
 ### Setup
 
 Each Mac needs OpenSSH 10 or later to sync, and OpenSSH 10.6 or later for post-quantum keys
-(`ssh -V` prints the version; OpenSSH is part of macOS, so a macOS update is what raises it).
+(`ssh -V` prints the version). OpenSSH is part of macOS, so a macOS update is what raises it:
+OpenSSH 10 comes with macOS 26 and newer, while the app itself runs on macOS 14.
 
 1. On each Mac, turn on **Remote Login** (System Settings → General → Sharing). Settings →
    Machines shows whether it is on and has a button that opens that pane. Who may log in can stay
    "Only these users" with just you.
 2. On Mac A, click **Copy pairing code**. On Mac B, click **Add machine…**, paste the code, check
    that the name and the fingerprint (six groups of four characters) match what Mac A shows,
-   and click **Add**.
-3. Do the same the other way round (copy B's code, add it on A). Each direction is its own pull,
-   so both Macs need Remote Login and both codes.
+   and click **Add**. **Allow … to open sessions on this Mac** is on by default and amounts to
+   shell access as you: turn it off before **Add** if Mac A should only see the board and mark
+   sessions.
+3. Do the same the other way round (copy B's code, add it on A). Each Mac pulls the other's board
+   with a key the other one has to know, so nothing syncs in either direction until both codes are
+   added. If macOS asks to let AgentBoard use the local network, allow it.
+
+To unpair, click **Remove** next to that Mac in Settings → Machines, on both Macs.
 
 A pairing code holds only public data: the Mac's AgentBoard id and name, your login name, the
 address other Macs reach it at, AgentBoard's own public keys, and the Mac's ssh host keys (the post-quantum ones too, once the
@@ -1499,6 +1540,10 @@ The sending Mac decides (**Share with other machines**, `peer_share` in config.j
 | **State only** (`state`) | state, times, tool, and the project name as the title |
 
 Plan usage is never shared. Each Mac's own config, database and notes stay on it.
+
+The level limits what is sent, not what can be opened: a Mac that may open sessions here has shell
+access and can read everything, whatever the level. To hide prompts from it, turn **Allow opening
+sessions on this Mac** off for it too.
 
 ### How sessions are identified
 
@@ -1667,8 +1712,8 @@ as any ssh key you authorize; off, that Mac can only read the board and mark ses
   within both caps (live and needs-you sessions first, then the newest); an update that is
   still refused leaves that Mac's sessions to go stale and Settings shows why.
 - `snapshot` never touches the network: it reads the cached files only. The network is used by
-  `refresh-links`, `peer-sync` (the app runs it while a Mac is paired), and the remote branch of
-  `focus`, `resume` and `mark`.
+  `refresh-links`, `peer-sync` (the app runs it while a Mac is paired), `peer-open`, and the remote
+  branch of `focus`, `resume` and `mark`.
 - **Remove** (or `uninstall.sh`) deletes the peer from config.json, its pinned host key, its
   cache, and its `authorized_keys` line, and nothing else in that file (a symlinked
   `authorized_keys` is written through, the link kept; edits hold a lock on `~/.ssh`). A
@@ -1805,8 +1850,10 @@ shows online but its sessions never appear, or a click can't attach, turn that o
 
 Everything the CLI can be told lives in one optional JSON object, `config.json` in the data
 directory (`~/Library/Application Support/AgentBoard/config.json`, or
-`$AGENTBOARD_HOME/config.json`; `agentboard paths` prints the directory). The file does not exist
-until you create it, every key is optional, and a missing or unreadable file means every default.
+`$AGENTBOARD_HOME/config.json`; `agentboard paths` prints the directory). The file may
+already be there, since pairing a Mac or changing anything about sharing in Settings → Machines
+writes to it: add your keys to it rather than replacing it. Every key is optional, and a missing
+or unreadable file means every default.
 It is read fresh by each command, so an edit applies on the next snapshot, hook event or
 `refresh-links`. The app's own settings (Settings window) are separate and live in its macOS
 defaults (`io.github.agentboard`). Every key core reads is registered in
@@ -1850,6 +1897,8 @@ defaults (`io.github.agentboard`). Every key core reads is registered in
 ```
 
 ## CLI reference
+
+The installed CLI is `~/.local/share/agentboard/core/bin/agentboard`, which is not on your `PATH`:
 
 ```
 agentboard hook --tool claude|codex

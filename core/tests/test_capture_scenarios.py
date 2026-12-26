@@ -7,7 +7,9 @@ The app decodes snapshots leniently, so a fixture missing a key would only
 show as a blank row in a screenshot; these checks catch it without the app.
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import sys
 import tempfile
@@ -166,6 +168,43 @@ class CaptureScenariosTest(unittest.TestCase):
             theirs = [s for s in rows if s["machine"] and s["machine"]["id"] == peer_id]
             self.assertEqual(peer["session_count"], len(theirs))
             self.assertTrue(all(s["stale"] == (peer["status"] == "offline") for s in theirs))
+
+    def test_the_readme_dashboard_has_live_and_offline_remote_rows_near_the_top(self):
+        out = Path(self.tmp.name) / "dashboard"
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed):
+            self.assertEqual(self.mod.main([str(SAMPLE), str(out), "--dashboard"]), 0)
+        self.assertEqual([p.name for p in out.iterdir()], ["readme-dashboard.json"])
+        snap = json.loads((out / "readme-dashboard.json").read_text())
+        rows = snap["sessions"]
+        selected = [s for s in rows if s["key"] == printed.getvalue().strip()]
+        self.assertEqual([s["title"] for s in selected], ["Fix missing counter switch case"])
+        self.assertIsNone(selected[0]["machine"])
+
+        # Only the machine of a sample row changes, never its text.
+        self.assertEqual([s["title"] for s in rows], [s["title"] for s in self.sample["sessions"]])
+        self.assertEqual(len({s["key"] for s in rows}), len(rows))
+        remote = [s for s in rows if s["machine"]]
+        self.assertTrue(all(s["key"].endswith("@" + s["machine"]["id"]) and s["key"].count("@") == 1
+                            for s in remote))
+        self.assertIn(("needs_you", "Mac mini", False),
+                      [(s["state"], s["machine"]["name"], s["stale"]) for s in remote])
+        self.assertIn(("review", "Studio", True),
+                      [(s["state"], s["machine"]["name"], s["stale"]) for s in remote])
+
+        # Offline rows are left out of the counts, and peers agree with the rows.
+        for state in {s["state"] for s in rows}:
+            live = [s for s in rows if s["state"] == state and not s["stale"]]
+            self.assertEqual(snap["counts"][state], len(live), state)
+        by_peer = {p["id"]: p for p in snap["peers"]}
+        self.assertEqual({s["machine"]["id"] for s in remote}, set(by_peer))
+        for peer_id, peer in by_peer.items():
+            theirs = [s for s in remote if s["machine"]["id"] == peer_id]
+            self.assertEqual(peer["session_count"], len(theirs))
+            self.assertTrue(all(s["stale"] == (peer["status"] == "offline") for s in theirs))
+
+    def test_the_dashboard_board_is_not_a_popover_scenario(self):
+        self.assertFalse([name for name in self.fixtures() if "dashboard" in name])
 
     def test_only_filters_by_name(self):
         out = Path(self.tmp.name) / "only"

@@ -1,14 +1,17 @@
 // SPDX-FileCopyrightText: 2026 AMP Works, LLC
 // SPDX-License-Identifier: Apache-2.0
 
-// Helper for scripts/capture-popover.sh and scripts/measure-window-leak.sh,
-// compiled on demand into app/build/.
+// Helper for scripts/capture-popover.sh, scripts/capture-dashboard.sh and
+// scripts/measure-window-leak.sh, compiled on demand into app/build/.
 //
 //   capture-tool click X Y   left-click at a global point (top-left origin),
 //                            then put the pointer back where it was
 //   capture-tool window PID  print the id of PID's largest on-screen window
 //                            above the normal level (the popover panel), or
 //                            exit 1 when it has none
+//   capture-tool main-window PID
+//                            print the id of PID's largest on-screen window
+//                            at the normal level, or exit 1
 //   capture-tool bounds PID  print that window's global "x y w h" (points,
 //                            top-left origin), or exit 1
 //   capture-tool backdrop X Y W H
@@ -19,6 +22,9 @@
 //                            never leaves it on screen)
 //   capture-tool luminance FILE
 //                            print the image's mean relative luminance, 0 to 1
+//   capture-tool is-flat FILE
+//                            exit 0 when the middle of the image is one color
+//                            (a blank capture), 1 when it is not
 import AppKit
 import CoreGraphics
 import Foundation
@@ -37,11 +43,12 @@ func click(_ point: CGPoint) {
     if let saved { CGWarpMouseCursorPosition(saved) }
 }
 
-func popoverWindow(pid: Int32) -> (id: Int, bounds: CGRect)? {
+/// The process's largest on-screen window whose level `matches`.
+func largestWindow(pid: Int32, level matches: (Int) -> Bool) -> (id: Int, bounds: CGRect)? {
     let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
     var best: (id: Int, bounds: CGRect)?
     for window in info where (window[kCGWindowOwnerPID as String] as? Int32) == pid {
-        guard let layer = window[kCGWindowLayer as String] as? Int, layer > 0,
+        guard let layer = window[kCGWindowLayer as String] as? Int, matches(layer),
               let id = window[kCGWindowNumber as String] as? Int,
               let dict = window[kCGWindowBounds as String] as? NSDictionary,
               let bounds = CGRect(dictionaryRepresentation: dict) else { continue }
@@ -80,7 +87,8 @@ func backdrop(_ rect: CGRect) -> Never {
     exit(0)
 }
 
-func meanLuminance(_ path: String) -> Double? {
+/// The image's RGBA pixels, premultiplied, in sRGB.
+func loadPixels(_ path: String) -> (pixels: [UInt8], width: Int, height: Int)? {
     guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
           let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
           let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
@@ -96,7 +104,24 @@ func meanLuminance(_ path: String) -> Double? {
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         return true
     }
-    guard drawn else { return nil }
+    return drawn ? (pixels, width, height) : nil
+}
+
+/// Whether the middle half of the image, each way, is a single color.
+func isFlat(_ path: String) -> Bool? {
+    guard let (pixels, width, height) = loadPixels(path) else { return nil }
+    let first = (height / 4 * width + width / 4) * 4
+    for y in height / 4 ..< max(height * 3 / 4, height / 4 + 1) {
+        for x in width / 4 ..< max(width * 3 / 4, width / 4 + 1) {
+            let i = (y * width + x) * 4
+            if pixels[i ..< i + 4] != pixels[first ..< first + 4] { return false }
+        }
+    }
+    return true
+}
+
+func meanLuminance(_ path: String) -> Double? {
+    guard let (pixels, width, height) = loadPixels(path) else { return nil }
     var linear = [Double](repeating: 0, count: 256)
     for v in 0..<256 {
         let c = Double(v) / 255
@@ -116,10 +141,13 @@ case (4, "click"):
     guard let x = Double(args[2]), let y = Double(args[3]) else { exit(2) }
     click(CGPoint(x: x, y: y))
 case (3, "window"):
-    guard let pid = Int32(args[2]), let found = popoverWindow(pid: pid) else { exit(1) }
+    guard let pid = Int32(args[2]), let found = largestWindow(pid: pid, level: { $0 > 0 }) else { exit(1) }
+    print(found.id)
+case (3, "main-window"):
+    guard let pid = Int32(args[2]), let found = largestWindow(pid: pid, level: { $0 == 0 }) else { exit(1) }
     print(found.id)
 case (3, "bounds"):
-    guard let pid = Int32(args[2]), let found = popoverWindow(pid: pid) else { exit(1) }
+    guard let pid = Int32(args[2]), let found = largestWindow(pid: pid, level: { $0 > 0 }) else { exit(1) }
     let b = found.bounds.integral
     print("\(Int(b.minX)) \(Int(b.minY)) \(Int(b.width)) \(Int(b.height))")
 case (6, "backdrop"):
@@ -131,8 +159,11 @@ case (6, "backdrop"):
 case (3, "luminance"):
     guard let value = meanLuminance(args[2]) else { exit(1) }
     print(String(format: "%.4f", value))
+case (3, "is-flat"):
+    guard let flat = isFlat(args[2]) else { exit(2) }
+    exit(flat ? 0 : 1)
 default:
     FileHandle.standardError.write(Data(
-        "usage: capture-tool click X Y | window PID | bounds PID | backdrop X Y W H | luminance FILE\n".utf8))
+        "usage: capture-tool click X Y | window PID | main-window PID | bounds PID | backdrop X Y W H | luminance FILE | is-flat FILE\n".utf8))
     exit(2)
 }

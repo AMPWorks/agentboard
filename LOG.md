@@ -1462,3 +1462,36 @@ the folders of a run in progress.
 `build-app.sh` and `swift-test.sh` gained `--clean`, which removes SwiftPM's `app/.build` and
 exits. It builds nothing and refuses to be combined with build or test options: its purpose is
 reclaiming the space, and a "clean, then build" reading would fill it again.
+
+## 2026-12-25 23:55:43 UTC — The menu bar shows both counts again, and the dashboard screenshot has a script
+
+The menu bar label was a glyph and two `Text` views, but macOS turns a `MenuBarExtra` label into a
+status button with one image and one plain title, so the second number, the Review count, was
+never drawn. Joining the texts shows both but loses the styling that tells them apart. The label is now one
+drawn image: the glyph, the urgent count in the menu bar font, and a smaller, dimmer Review count.
+Its numbers take their colors while the menu bar draws the image, so they follow the bar and not
+the system setting: the two differ over a dark wallpaper, where the bar stays dark in Light mode.
+With coloring off the image is a template, where only alpha survives, so the Review count is
+dimmed by alpha there. A hand-built `NSStatusItem` could have had a styled title, but would have
+replaced `MenuBarExtra` and the popover placement built on it. On the real menu bar only a dark bar
+was seen; the colors on a light one are covered by a test that draws the image under
+`vibrantLight`.
+
+`scripts/capture-dashboard.sh` retakes the README's dashboard images, which predated sessions from
+other Macs and had to be taken by hand after switching the Mac's appearance. It sets light or dark
+in the captured copy's own settings and needs no click, so unlike `capture-popover.sh` it runs
+beside the installed app; that is why it is a script of its own. Selecting a row through
+Accessibility did not work, so `AGENTBOARD_OPEN_AT_LAUNCH` also takes `dashboard:<session key>`. The
+board is a separate fixture, since the sample's remote rows sit low in the list and other tests and
+captures rely on it. The README's session row, now cropped from the same capture, shows a
+narrower dashboard row than the older image did.
+
+A capture copy gets a defaults domain of its own that cleanup deletes, so each script first checks
+that the name is new. That check piped the domain list into `grep -q`, which under `pipefail`
+reports a name near the top of a long list as absent: grep stops reading at the match and the
+writer dies of SIGPIPE. All three scripts with such a check now read the list from a variable.
+
+REFERENCE and the in-app Help still had the errors the README review had found, and Help had one
+nobody had listed: it too gave a list of states as the order in which the rules are checked. The
+rules do not reduce to one order of states (Done, Running, Review and Unconcluded each come up more
+than once), so both now follow `compute_state` rule by rule.

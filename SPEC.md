@@ -626,7 +626,7 @@ migration; inbox drops and provider rows accept an optional `"notes": [{"kind", 
 ## Mac app (SwiftUI, `app/`)
 
 - `MenuBarExtra` with `.window` style. Label: SF Symbol (e.g. `square.stack.3d.up`) plus count
-  of needs_you+interrupted when > 0 (and a subtle second count for review). Menu bar icon
+  of needs_you+interrupted when > 0 (and a smaller, dimmer second count for review; each left out at 0). Menu bar icon
   color: the most urgent session's color (needs_you red, interrupted orange, alive review teal,
   running green, closed amber; template glyph otherwise), rendered as a non-template image
   resolved for the system light/dark setting; filled variant when needs_you+interrupted > 0.

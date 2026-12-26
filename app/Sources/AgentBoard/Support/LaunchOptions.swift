@@ -4,13 +4,14 @@
 import Foundation
 
 /// Development switches read once from the environment at launch, for
-/// `scripts/measure-window-leak.sh`: nothing else opens a window without a
+/// `scripts/measure-window-leak.sh` and `scripts/capture-dashboard.sh`: nothing else opens a window without a
 /// click, and a second copy must not claim the running app's hotkey.
 struct LaunchOptions: Equatable, Sendable {
     enum Window: Equatable, Sendable {
         /// Settings on a tab, or on the tab that was open last.
         case settings(SettingsTab?)
-        case dashboard
+        /// The dashboard, with a session (by its snapshot key) selected or not.
+        case dashboard(String?)
     }
 
     static let openAtLaunchVariable = "AGENTBOARD_OPEN_AT_LAUNCH"
@@ -27,17 +28,20 @@ struct LaunchOptions: Equatable, Sendable {
         registersHotKey = environment[Self.noHotKeyVariable] != "1"
     }
 
-    /// `settings`, `settings:<SettingsTab rawValue>` or `dashboard`;
-    /// anything else is nil.
+    /// `settings`, `settings:<SettingsTab rawValue>`, `dashboard` or
+    /// `dashboard:<session key>`; anything else is nil. Only the first colon
+    /// separates: session keys contain colons themselves.
     static func window(_ value: String) -> Window? {
-        switch value {
-        case "dashboard": return .dashboard
-        case "settings": return .settings(nil)
+        let parts = value.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        let argument = parts.count == 2 ? String(parts[1]) : nil
+        switch parts[0] {
+        case "dashboard":
+            return argument == "" ? nil : .dashboard(argument)
+        case "settings":
+            guard let argument else { return .settings(nil) }
+            return SettingsTab(rawValue: argument).map { .settings($0) }
         default:
-            let prefix = "settings:"
-            guard value.hasPrefix(prefix),
-                  let tab = SettingsTab(rawValue: String(value.dropFirst(prefix.count))) else { return nil }
-            return .settings(tab)
+            return nil
         }
     }
 }
