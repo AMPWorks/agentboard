@@ -36,6 +36,11 @@ struct AgentBoardApp: App {
         }
         .defaultSize(width: 880, height: 620)
 
+        Window("About AgentBoard", id: AboutWindowController.windowID) {
+            AboutView(info: AboutInfo(infoDictionary: Bundle.main.infoDictionary))
+        }
+        .windowResizability(.contentSize)
+
         Settings {
             ShownWindowContent { SettingsView(store: store) }
         }

@@ -27,12 +27,12 @@ tcp4 192.168.1.134:50195<->17.57.147.4:5223,en0,Established,
 class ParseLinksTests(AgentBoardTestCase):
     def test_outgoing_tcp4_to_a_vpn_address(self):
         text = NETTOP + ("Screen Sharing.901,,,\n"
-                         f"tcp4 100.99.75.93:51234<->{PEER}:5900,utun4,Established,\n")
+                         f"tcp4 100.64.0.9:51234<->{PEER}:5900,utun4,Established,\n")
         self.assertEqual(screen_link.parse_links(text, {PEER}), "outgoing")
 
     def test_incoming_on_local_port_5900(self):
         text = NETTOP + ("screensharingd.77,,,\n"
-                         f"tcp4 100.99.75.93:5900<->{PEER}:60001,utun4,Established,\n")
+                         f"tcp4 100.64.0.9:5900<->{PEER}:60001,utun4,Established,\n")
         self.assertEqual(screen_link.parse_links(text, {PEER}), "incoming")
 
     def test_outgoing_wins_over_incoming(self):

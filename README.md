@@ -19,8 +19,9 @@ one, synced directly between them.
 [Install](#install) · [Uninstall](#uninstall) · [Configure](#configure) ·
 [Pair your other Macs](#pair-your-other-macs) · [Features](#features) ·
 [Hooking in your own tools](#hooking-in-your-own-tools) · [Privacy](#privacy) ·
-[Troubleshooting](#troubleshooting) · [More documentation](#more-documentation) ·
-[License](#license)
+[Troubleshooting](#troubleshooting) ·
+[Feature requests and bug reports](#feature-requests-and-bug-reports) ·
+[More documentation](#more-documentation) · [License](#license)
 
 ## Quick start
 
@@ -127,7 +128,7 @@ Run `scripts/install.sh` from a checkout, as in [Quick start](#quick-start). It:
 |---|---|
 | The app | `~/Applications/AgentBoard.app` (`--prefix DIR` to change) |
 | The `agentboard` CLI the hooks run | `~/.local/share/agentboard/core/bin/agentboard`, not on your `PATH` (`AGENTBOARD_CORE_DIR` moves `core`) |
-| Hook entries | `~/.claude/settings.json` (on a claude-skills layered setup, `~/.claude/settings.d/60-agentboard.json`, then `settings.json` is rebuilt) and `~/.codex/hooks.json` |
+| Hook entries | `~/.claude/settings.json` (when that file is built from `~/.claude/settings.base.json` plus `settings.d/`, `~/.claude/settings.d/60-agentboard.json`, then `settings.json` is rebuilt) and `~/.codex/hooks.json` |
 | Data, config and logs | `~/Library/Application Support/AgentBoard` (`AGENTBOARD_HOME` to change) |
 | Paired Macs' keys (only once you pair one) | one marked line per paired Mac in `~/.ssh/authorized_keys` (two for a while when its key changes) |
 
@@ -358,6 +359,7 @@ Details: [Diagnostics](docs/REFERENCE.md#diagnostics), [Data](docs/REFERENCE.md#
   troubleshooting** topic covers the common problems (no sessions, missing Codex sessions, no PR
   buttons, the wrong tab focused, focus staying on this desktop).
 - A banner under the popover's search field says when something is wrong, with **Open log**.
+- Gear menu → **About AgentBoard** shows which version you run, with a link to report an issue.
 - Gear menu → **Open Log** shows the diagnostic log in Finder. After a click that focused the wrong
   tab, look for its `cli.focus` lines.
 - No sessions at all: re-run `scripts/install.sh`, especially after installing Claude Code or
@@ -369,6 +371,13 @@ Details: [Diagnostics](docs/REFERENCE.md#diagnostics), [Data](docs/REFERENCE.md#
 
 Details: [Diagnostics](docs/REFERENCE.md#diagnostics) and [Help](docs/REFERENCE.md#help).
 
+## Feature requests and bug reports
+
+Request a feature or report a bug by opening a
+[GitHub issue](https://github.com/AMPWorks/agentboard/issues). Report a security problem privately
+instead: see [SECURITY.md](SECURITY.md). To send a change yourself, see
+[CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## More documentation
 
 - [docs/REFERENCE.md](docs/REFERENCE.md): the full reference, for maintainers and agents:
@@ -378,11 +387,16 @@ Details: [Diagnostics](docs/REFERENCE.md#diagnostics) and [Help](docs/REFERENCE.
   [Diagnostics](docs/REFERENCE.md#diagnostics).
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): the components, running the tests, and
   regenerating the screenshots.
+- [CHANGELOG.md](CHANGELOG.md): what each release brings, and its known limits.
+- [CONTRIBUTING.md](CONTRIBUTING.md): running the tests and sending a change.
+- [SECURITY.md](SECURITY.md): reporting a vulnerability privately.
 - [LOG.md](LOG.md): the development log, a narrative of decisions and milestones.
 - [SPEC.md](SPEC.md): the original design contract.
 - [CLAUDE.md](CLAUDE.md): the guide for agents working on the code.
 
 ## License
+
+Created by Adam Phelps.
 
 Copyright 2026 AMP Works, LLC. Licensed under the Apache License, Version 2.0; see
 [LICENSE](LICENSE) and [NOTICE](NOTICE). Copies obtained while the project was under the MIT

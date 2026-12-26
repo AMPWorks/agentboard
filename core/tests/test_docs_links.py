@@ -3,7 +3,7 @@
 
 """The repo's markdown links, anchors and images stay valid.
 
-Stdlib only. Over README.md, SPEC.md, CLAUDE.md, LOG.md and `docs/**/*.md`:
+Stdlib only. Over the markdown files at the top of the repo and `docs/**/*.md`:
 
 - every relative link, `<img src>` and `<source srcset>` names a file that
   exists, and a `#anchor` into a markdown file names one of its headings
@@ -49,7 +49,8 @@ PENDING_IMAGES = frozenset()
 
 
 def markdown_files(repo: Path = REPO) -> list:
-    files = [repo / "README.md", repo / "SPEC.md", repo / "CLAUDE.md", repo / "LOG.md"]
+    files = [repo / name for name in ("README.md", "SPEC.md", "CLAUDE.md", "LOG.md", "CHANGELOG.md",
+                                      "CONTRIBUTING.md", "SECURITY.md")]
     files += sorted((repo / "docs").rglob("*.md"))
     return [path for path in files if path.exists()]
 

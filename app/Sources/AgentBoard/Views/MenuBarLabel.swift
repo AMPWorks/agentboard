@@ -60,6 +60,7 @@ struct MenuBarLabel: View {
             WindowOpener.shared.open = { openWindow(id: DashboardWindowController.windowID) }
             WindowOpener.shared.dismiss = { dismissWindow(id: DashboardWindowController.windowID) }
             WindowOpener.shared.openHelp = { openWindow(id: HelpWindowController.windowID) }
+            WindowOpener.shared.openAbout = { openWindow(id: AboutWindowController.windowID) }
             let store = self.store
             NotificationManager.shared.onOpenSession = { key in
                 // Not ready until the first snapshot: the click waits in
@@ -159,6 +160,8 @@ struct MenuBarLabel: View {
             // accessory app lands behind the frontmost app.
             NSApp.activate(ignoringOtherApps: true)
             DashboardWindowController.show()
+        case .about:
+            AboutWindowController.show()
         }
     }
 
