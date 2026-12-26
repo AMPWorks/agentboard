@@ -644,6 +644,52 @@ with open(file_path, "w", encoding="utf-8") as fh:
 PYEOF
 }
 
+# Prints __version__ from core/agentboard/__init__.py, read as text (importing
+# the package needs a new enough Python). With no such file, as when core/ is
+# missing (warned about below), prints 0.0.0; fails when the file has no
+# readable version.
+read_core_version() {
+  local file="$CORE_DIR/agentboard/__init__.py" version
+  if [[ ! -f "$file" ]]; then
+    echo "0.0.0"
+    return 0
+  fi
+  version="$(sed -n 's/^__version__ = "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)"$/\1/p' "$file")"
+  [[ -n "$version" ]] || return 1
+  printf '%s\n' "$version"
+}
+
+# Prints the short commit this checkout is at, with -dirty when a tracked file
+# is modified, or a file git neither tracks nor ignores is in app/Sources or
+# core, which the build would ship. Prints nothing when git can't tell or
+# ROOT_DIR is not itself the top of a checkout (a source zip, perhaps inside
+# another repo). Call it in $(...): it unsets variables that would point git at
+# another repo.
+read_checkout_commit() {
+  local top commit changes untracked
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+  top="$(git -C "$ROOT_DIR" rev-parse --show-toplevel 2>/dev/null)" || return 0
+  top="$(cd -P -- "$top" 2>/dev/null && pwd -P)" || return 0
+  [[ "$(cd -P -- "$ROOT_DIR" && pwd -P)" == "$top" ]] || return 0
+  commit="$(git -C "$ROOT_DIR" rev-parse --short HEAD 2>/dev/null)" || return 0
+  changes="$(git --no-optional-locks -C "$ROOT_DIR" status --porcelain --untracked-files=no 2>/dev/null)" || return 0
+  untracked="$(git --no-optional-locks -C "$ROOT_DIR" status --porcelain --untracked-files=normal -- app/Sources core 2>/dev/null)" || return 0
+  changes+="$untracked"
+  printf '%s\n' "$commit${changes:+-dirty}"
+}
+
+if ! CORE_VERSION="$(read_core_version)"; then
+  echo "error: no __version__ = \"N.N.N\" line in $CORE_DIR/agentboard/__init__.py" >&2
+  exit 1
+fi
+CHECKOUT_COMMIT="$(read_checkout_commit)"
+COMMIT_ENTRY=""
+if [[ -n "$CHECKOUT_COMMIT" ]]; then
+  COMMIT_ENTRY="
+    <key>AgentBoardCommit</key>
+    <string>$CHECKOUT_COMMIT</string>"
+fi
+
 say "==> swift build -c release"
 BUILD_RC=0
 run_swift "$VERBOSE" build -c release || BUILD_RC=$?
@@ -706,9 +752,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
     <key>CFBundleIdentifier</key>
     <string>$BUNDLE_ID</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>$CORE_VERSION</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0</string>
+    <string>$CORE_VERSION</string>$COMMIT_ENTRY
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleExecutable</key>
