@@ -37,7 +37,7 @@ struct DirectoryWatcherTests {
     }
 
     @Test func stampsTellAWriteFromARead() throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemp.directory
             .appendingPathComponent("agentboard-watcher-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -61,7 +61,7 @@ struct DirectoryWatcherTests {
     /// The whole path on a real directory: directory event, debounce, stamp
     /// check, `onChange`.
     @Test func onlyAWriteToAStampedFileReachesOnChange() async throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemp.directory
             .appendingPathComponent("agentboard-watcher-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }

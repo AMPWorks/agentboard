@@ -96,13 +96,36 @@ is on disk:
 
 A run that passes but executes no Swift Testing test counts as a failure, so a missing framework
 (or a `--filter` that matches nothing) can't pass silently; only `-- --list-tests` (or `-l`)
-skips that check. The full output always goes to `app/build/swift-test.log` (gitignored).
+skips that check. The full output of a run that fails or is interrupted stays in
+`app/build/swift-test.log` (gitignored); a run that passes deletes it.
 
-SwiftPM's build directory `app/.build`, shared by `scripts/swift-test.sh` and
-`scripts/build-app.sh`, grows to about 800 MB and nothing removes it on its own. To reclaim the
-space run either script with `--clean` (the same as `rm -rf app/.build`): it removes the directory
-and exits without building or testing, and the next build is a full one. The logs and the app in
-`app/build/` stay. `--clean` can't be combined with the build or test options.
+`scripts/swift-test.sh` and `scripts/build-app.sh` clean up after themselves, also when they fail or
+are interrupted:
+
+- Each run gets a private `TMPDIR` (`agentboard-swift.<pid>.*`) and deletes it at the end. After a
+  `kill -9` a later run deletes it, in whichever checkout, once the build that was using it has
+  ended: `swift` inherits a lock on the folder.
+- The compiler's macro expansions and the link step ignore `TMPDIR` and write to the per-user temp
+  folder (`getconf DARWIN_USER_TEMP_DIR`). The scripts delete AgentBoard's own files in
+  `swift-generated-sources` there, and the empty `TemporaryDirectory.*` folder the link step leaves.
+  Nothing in that folder's name says whose it is, so it stays while any other Swift build is
+  running (`--verbose` says so), and so do those of a build whose script was killed with `kill -9`.
+- App tests make temp files in `TestTemp.directory`, never in `FileManager`'s
+  `temporaryDirectory` or `NSTemporaryDirectory()`, which ignore `TMPDIR` too.
+- An interrupted script stops the whole build itself: SwiftPM leaves its compilers running when
+  it gets a signal.
+
+Both scripts lock `app/`, so a second run in the same checkout prints a line and waits. SwiftPM's
+own lock is a file in `$TMPDIR` and can't do that between private ones. A bare `swift build` or
+`swift test` in `app/` takes no part in the lock and cleans nothing up.
+
+What stays is the app in `app/build/`, a failed run's log, and SwiftPM's build directory
+`app/.build`, which both scripts share and which grows to about 800 MB, because without it every
+build is a full one (about a minute). `scripts/install.sh` removes it after installing the app, unless it gets
+`--keep-build-cache`. Finish work that ends without an install with `scripts/swift-test.sh --clean`
+(or `build-app.sh --clean`): it removes the directory and exits without building or testing, and
+can't be combined with the build or test options. The capture and leak scripts below run the binary
+in `app/.build`, so after an install they need `scripts/build-app.sh --no-install` first.
 
 Without the script, on a Command Line Tools-only machine, the equivalent is:
 

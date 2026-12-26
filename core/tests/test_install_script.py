@@ -10,9 +10,11 @@ with --no-app, so they never touch the real ~/.claude, ~/.codex, or
 ~/Library/Application Support/AgentBoard either.
 """
 
+import atexit
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -27,6 +29,10 @@ if sys.version_info < (3, 11):
     raise unittest.SkipTest(
         f"AgentBoard's tests require Python >= 3.11 (this is {sys.version.split()[0]})"
     )
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from tests import helpers  # noqa: E402
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "scripts"
 INSTALL_SH = SCRIPTS_DIR / "install.sh"
@@ -2204,11 +2210,16 @@ class InstallLeavesForeignAppBundleAloneTests(unittest.TestCase):
         env["PATH"] = f"{bindir}:{env['PATH']}"
         for var in ("AGENTBOARD_HOME", "AGENTBOARD_CORE_DIR"):
             env.pop(var, None)
+        run_tmp = tmp / "tmpdir"
+        run_tmp.mkdir()
+        env["TMPDIR"] = str(run_tmp)
 
+        # --keep-build-cache: this is the checkout's real app/.build.
         result = subprocess.run(
-            [str(INSTALL_SH), "--no-hooks", "--prefix", str(apps_dir)],
+            [str(INSTALL_SH), "--no-hooks", "--keep-build-cache", "--prefix", str(apps_dir)],
             capture_output=True, text=True, env=env, timeout=300,
         )
+        self.assertEqual(os.listdir(run_tmp), [], "the build left temp files")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("doesn't look like AgentBoard", result.stdout + result.stderr)
         self.assertTrue(bundle.is_dir())
@@ -2240,11 +2251,16 @@ class InstallLeavesForeignAppBundleAloneTests(unittest.TestCase):
         env["PATH"] = f"{bindir}:{env['PATH']}"
         for var in ("AGENTBOARD_HOME", "AGENTBOARD_CORE_DIR"):
             env.pop(var, None)
+        run_tmp = tmp / "tmpdir"
+        run_tmp.mkdir()
+        env["TMPDIR"] = str(run_tmp)
 
+        # --keep-build-cache: this is the checkout's real app/.build.
         result = subprocess.run(
-            [str(INSTALL_SH), "--no-hooks", "--prefix", str(apps_dir)],
+            [str(INSTALL_SH), "--no-hooks", "--keep-build-cache", "--prefix", str(apps_dir)],
             capture_output=True, text=True, env=env, timeout=300,
         )
+        self.assertEqual(os.listdir(run_tmp), [], "the build left temp files")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("is a file", result.stdout + result.stderr)
         self.assertFalse(bundle.is_dir())
@@ -2271,11 +2287,15 @@ class BuildAppRefusesForeignBundleEndToEndTests(unittest.TestCase):
         (bundle / "Contents" / "data.txt").write_text("a data file")
 
         env = _python3_stub_env(tmp)
+        run_tmp = tmp / "tmpdir"
+        run_tmp.mkdir()
+        env["TMPDIR"] = str(run_tmp)
 
         result = subprocess.run(
             [str(BUILD_APP_SH), "--prefix", str(prefix)],
             capture_output=True, text=True, env=env, timeout=300,
         )
+        self.assertEqual(os.listdir(run_tmp), [], "the build left temp files")
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("doesn't look like AgentBoard", result.stdout + result.stderr)
         self.assertTrue(bundle.is_dir())
@@ -2526,7 +2546,16 @@ class _FakeToolchain:
     of them; default is the name `xcrun --show-sdk-path` reports. working
     and other_error list SDK names whose probe passes, or fails with a
     module-cache error instead of the SwiftUIMacros one. The stub swiftc
-    logs each probe's SDKROOT ("<default>" when unset) to probe-calls."""
+    logs each probe's SDKROOT ("<default>" when unset) to probe-calls.
+
+    The stub getconf names user_temp as the per-user temp folder, and the
+    stub ps lists only launchd plus set_processes() to the scripts' check for
+    other builds, so no test reads or cleans the real folder or depends on
+    what else the Mac is building. Flags for the stub swift: "leaves" makes
+    it leave what SwiftPM leaves in both temp folders, "hold" keeps it
+    running until the flag goes (a minute at most), "deaf" makes it ignore
+    SIGTERM, "compiler" makes it do what SwiftPM does on SIGINT: exit and
+    leave a child in a process group of its own running."""
 
     def __init__(self, tmp, *, layout="clt", sdks=("MacOSX27.0.sdk", "MacOSX26.5.sdk"),
                  aliases=None, default="MacOSX.sdk", working=(), other_error=(),
@@ -2577,6 +2606,10 @@ class _FakeToolchain:
         self.swiftc = usr / "bin" / "swiftc"
         self.tmpdir = tmp / "tmpdir"
         self.tmpdir.mkdir()
+        self.user_temp = tmp / "user-temp"
+        self.macros = self.user_temp / "swift-generated-sources"
+        self.macros.mkdir(parents=True)
+        self.set_processes()
         self._write_stubs()
 
     def sdk(self, name):
@@ -2620,9 +2653,34 @@ fi
 echo "xcrun stub: unexpected $*" >&2
 exit 64''')
         _write_executable(self.bin / "xcode-select", f'[[ "$1" == "-p" ]] && cat "{s}/dev_dir"')
+        _write_executable(self.bin / "getconf", f'''[[ "$1" == "DARWIN_USER_TEMP_DIR" ]] || exit 1
+echo "{self.user_temp}/"''')
+        _write_executable(self.bin / "ps", f'''case "$*" in
+  *uid=*comm=*) cat "{s}/processes" ;;
+  *) exec /bin/ps "$@" ;;
+esac''')
         _write_executable(self.bin / "swift", f'''S="{s}"
 printf '%s\\n' "$@" > "$S/swift-argv"
 printf '%s\\n' "${{SDKROOT-<unset>}}" > "$S/swift-sdkroot"
+printf '%s\\n' "$TMPDIR" > "$S/swift-tmpdir"
+if [[ "$1" == "build" || "$1" == "test" ]]; then
+  if [[ -f "$S/leaves" ]]; then
+    U="{self.user_temp}"
+    mkdir "$TMPDIR/TemporaryDirectory.a" "$U/TemporaryDirectory.run"
+    touch "$TMPDIR/TemporaryDirectory.a/.keep-directory" "$TMPDIR/x_app_.build.lock" \\
+      "$U/TemporaryDirectory.run/.keep-directory" \\
+      "$U/swift-generated-sources/@__swiftmacro_10AgentBoard0aB3AppV5store.swift" \\
+      "$U/swift-generated-sources/@__swiftmacro_15AgentBoardTests04HelpC0V.swift"
+  fi
+  [[ ! -f "$S/deaf" ]] || trap '' TERM
+  echo "$1" >> "$S/swift-starts"
+  # perl, as bash can't catch a SIGINT it was started with ignored.
+  [[ ! -f "$S/compiler" ]] || exec /usr/bin/perl -e '
+    $SIG{{INT}} = sub {{ exit 130 }};
+    setpgrp if !fork;
+    for (1..600) {{ last if !-e $ARGV[0]; select(undef, undef, undef, 0.1) }}' "$S/compiler"
+  for ((i = 0; i < 600; i++)); do [[ -f "$S/hold" ]] || break; sleep 0.1; done
+fi
 case "$1" in
   build)
     echo "Building for production..."
@@ -2658,6 +2716,21 @@ esac''')
 
     def flag(self, name, content=""):
         (self.state / name).write_text(content)
+
+    def set_processes(self, *processes):
+        """What the stub ps lists: (pid, ppid, command) of this user."""
+        uid = os.getuid()
+        rows = [f"0 1 0 /sbin/launchd"] + [f"{uid} {pid} {ppid} {c}" for pid, ppid, c in processes]
+        self.flag("processes", "".join(row + "\n" for row in rows))
+
+    def swift_starts(self):
+        path = self.state / "swift-starts"
+        return path.read_text().splitlines() if path.exists() else []
+
+    def temp_trees(self):
+        """Everything in the two temp folders."""
+        return sorted(str(p.relative_to(self.tmp)) for d in (self.tmpdir, self.user_temp)
+                      for p in d.rglob("*"))
 
     def env(self, **extra):
         env = _python3_stub_env(self.tmp)
@@ -2752,6 +2825,34 @@ esac''')
         (co / "LICENSE").write_text("stub licence\n")
         return co
 
+    def start_script(self, test, co, name, *args, shell=None, **extra_env):
+        """The script as a running process, in a session of its own, which a
+        Ctrl-C on the suite doesn't reach: it is stopped after the test, or
+        at exit when the suite is interrupted (unittest then runs no
+        cleanups)."""
+        cmd = [str(co / "scripts" / name), *args]
+        proc = subprocess.Popen(([shell] if shell else []) + cmd, env=self.env(**extra_env),
+                                cwd=self.tmp, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, start_new_session=True)
+        test.addCleanup(self._stop, proc)
+        atexit.register(self._stop, proc)
+        return proc
+
+    def _stop(self, proc):
+        if proc.poll() is None:
+            proc.terminate()  # the script then stops its stub swift itself
+            try:
+                proc.communicate(timeout=20)
+            except subprocess.TimeoutExpired:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.communicate()
+        # The stub swift of a script that a test killed.
+        held = [f for f in ("hold", "compiler") if (self.state / f).exists()]
+        for name in held:
+            (self.state / name).unlink()
+        if held:
+            _wait_until(lambda: not self.leftover_processes())
+
     def run_script(self, co, name, *args, merge=False, **extra_env):
         return subprocess.run(
             [str(co / "scripts" / name), *args], env=self.env(**extra_env), cwd=self.tmp,
@@ -2761,9 +2862,12 @@ esac''')
 
 
 def _tmpdir(test, prefix):
-    tmp = Path(tempfile.mkdtemp(prefix=prefix)).resolve()
-    test.addCleanup(lambda: subprocess.run(["rm", "-rf", str(tmp)]))
-    return tmp
+    # As AgentBoardTestCase does: an interrupted suite removes the folder at
+    # exit, and a killed one's goes with the next run.
+    helpers._sweep_once()
+    tmp = helpers._make_test_dir(test.id(), label=prefix)
+    test.addCleanup(helpers._remove_test_dir, tmp)
+    return tmp.resolve()
 
 
 def _clt27(test, **kw):
@@ -3073,6 +3177,13 @@ class SdkHelpersAreIdenticalTests(unittest.TestCase):
                 self.assertEqual(_extract_function(name, source=BUILD_APP_SH),
                                  _extract_function(name, source=SWIFT_TEST_SH))
 
+    def test_run_helpers_match(self):
+        section = re.compile(r"^# -- Run helpers.*?^# -- End of the run helpers.*?^trap [^\n]* TERM HUP$",
+                             re.M | re.S)
+        build, tests = (section.search(s.read_text()) for s in _SDK_HELPER_SCRIPTS)
+        self.assertIn("clean_up_run() {", build.group(0))
+        self.assertEqual(build.group(0), tests.group(0))
+
     def test_install_and_uninstall_carry_no_copy(self):
         # install.sh builds only through build-app.sh, uninstall.sh never builds.
         for script in (INSTALL_SH, UNINSTALL_SH):
@@ -3256,7 +3367,7 @@ class SwiftTestScriptQuietTests(unittest.TestCase):
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         self.assertEqual(r.stdout,
                          "✔ Test run with 3 tests in 2 suites passed after 0.01 seconds.\n")
-        self.assertEqual(self.log.read_text(), _PASSING_RUN)
+        self.assertFalse(self.log.exists(), "a pass leaves no log")
 
     def test_private_use_glyphs_are_recognized(self):
         glyph = "\U000F0000"
@@ -3296,6 +3407,7 @@ class SwiftTestScriptQuietTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("error: swift test ran no Swift Testing tests", r.stderr)
         self.assertIn(str(self.log), r.stderr)
+        self.assertTrue(self.log.is_file())
 
     def test_a_filter_matching_nothing_is_named_in_the_zero_tests_error(self):
         r = self._run("Building for debugging...\nBuild complete!\n", 0,
@@ -3312,6 +3424,7 @@ class SwiftTestScriptQuietTests(unittest.TestCase):
                 r = self._run("AgentBoardTests.HelpTests/x()\n", 0, "--", flag)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertIn("HelpTests/x()", r.stdout)
+                self.assertFalse(self.log.exists())
     def test_xcode_layout_runs_plain_swift_test(self):
         tc = _FakeToolchain(_tmpdir(self, "agentboard-swifttest-test-"), layout="xcode",
                             sdks=("MacOSX.sdk",), aliases={}, working=("MacOSX.sdk",),
@@ -3352,10 +3465,12 @@ class SwiftTestScriptQuietTests(unittest.TestCase):
                                     "PopoverSizingTests-Y.plist\nunrelated.plist\n")
         r = self._run(_PASSING_RUN)
         self.assertEqual((r.returncode, r.stdout), (1, ""))
-        self.assertEqual(_one_line(r.stderr),
+        self.assertEqual(r.stderr,
                          "error: the tests left UserDefaults files in ~/Library/Preferences "
                          "(use TestDefaults, see docs/DEVELOPMENT.md): "
-                         "PopoverSizingTests-Y.plist agentboard.tests.appearance.X.plist")
+                         "PopoverSizingTests-Y.plist agentboard.tests.appearance.X.plist\n"
+                         f"full log: {self.log}\n")
+        self.assertTrue(self.log.is_file())
 
     def test_a_failing_run_also_names_leaked_plists(self):
         self.tc.flag("test-leaves", "PopoverSizingTests-Y.plist\n")
@@ -3420,10 +3535,7 @@ class BuildAppQuietTests(unittest.TestCase):
         co, log = self._setup(tc)
         r = tc.run_script(co, "build-app.sh", "--no-install", merge=True)
         self.assertEqual((r.returncode, r.stdout), (0, "built app/build/AgentBoard.app\n"))
-        text = log.read_text()
-        self.assertIn("replacing existing signature", text)
-        self.assertIn("Build complete!", text)
-        self.assertIn("==> ad-hoc codesign", text)
+        self.assertFalse(log.exists(), "a pass leaves no log")
         self.assertTrue((co / "app" / "build" / "AgentBoard.app" / "Contents" / "Info.plist").is_file())
 
     def test_bundle_carries_the_licence_and_notice(self):
@@ -3462,6 +3574,7 @@ class BuildAppQuietTests(unittest.TestCase):
             "error: Build failed",
             f"full log: {log}",
         ])
+        self.assertIn("==> swift build -c release", log.read_text())
 
     def test_verbose_shows_the_steps(self):
         for how in ({"args": ("--verbose",)}, {"AGENTBOARD_VERBOSE": "1"}):
@@ -3476,11 +3589,11 @@ class BuildAppQuietTests(unittest.TestCase):
                 for line in ("==> swift build -c release", "Build complete!", "==> ad-hoc codesign",
                              "replacing existing signature", "==> built "):
                     self.assertIn(line, r.stdout)
-                self.assertIn("Build complete!", log.read_text())
+                self.assertFalse(log.exists())
 
     def test_refusal_message_still_reaches_the_terminal(self):
         tc = _FakeToolchain(_tmpdir(self, "agentboard-buildapp-quiet-"), working=("MacOSX27.0.sdk",))
-        co, _ = self._setup(tc)
+        co, log = self._setup(tc)
         prefix = tc.tmp / "apps"
         (prefix / "AgentBoard.app").mkdir(parents=True)
         (prefix / "AgentBoard.app" / "Contents").mkdir()
@@ -3488,6 +3601,7 @@ class BuildAppQuietTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("doesn't look like AgentBoard", r.stdout)
         self.assertNotIn("built and installed", r.stdout)
+        self.assertFalse(log.exists(), "its path wasn't printed")
 
     def test_install_success_is_one_line(self):
         tc = _FakeToolchain(_tmpdir(self, "agentboard-buildapp-quiet-"), working=("MacOSX27.0.sdk",))
@@ -3569,6 +3683,423 @@ class CleanOptionTests(unittest.TestCase):
             with self.subTest(script=script):
                 r = self.tc.run_script(self.co, script, arg, merge=True)
                 self.assertIn(f"{script} --clean", r.stdout)
+
+
+def _wait_until(condition, timeout=15):
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError("timed out")
+        time.sleep(0.02)
+
+
+_RUNS = (("swift-test.sh", ()), ("build-app.sh", ("--no-install",)))
+_KEEP = ".keep-directory"
+
+
+@unittest.skipUnless(sys.platform == "darwin", "build-app.sh/swift-test.sh are macOS-only")
+class RunLeavesNothingBehindTests(unittest.TestCase):
+    """swift-test.sh and build-app.sh remove what swift leaves in $TMPDIR and
+    in the per-user temp folder, and nothing else there."""
+
+    def _toolchain(self):
+        tc = _FakeToolchain(_tmpdir(self, "agentboard-leaves-"), working=("MacOSX27.0.sdk",))
+        tc.flag("test-output", _PASSING_RUN)
+        tc.flag("leaves")
+        return tc, tc.make_checkout()
+
+    def _each_script(test):  # a decorator, only for the tests below
+        def run(self):
+            for script, args in _RUNS:
+                with self.subTest(script=script):
+                    test(self, script, args, *self._toolchain())
+        return run
+
+    @staticmethod
+    def _log(co, script):
+        return co / "app" / "build" / script.replace(".sh", ".log")
+
+    def _link_dir(self, tc, name):
+        path = tc.user_temp / f"TemporaryDirectory.{name}"
+        path.mkdir()
+        (path / _KEEP).write_text("")
+        return path
+
+    @_each_script
+    def test_a_pass_leaves_both_temp_folders_as_they_were(self, script, args, tc, co):
+        for extra in ((), ("--verbose",)):
+            before = tc.temp_trees()
+            r = tc.run_script(co, script, *args, *extra)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertNotIn("note:", r.stderr)
+            self.assertEqual(tc.temp_trees(), before)
+        used = Path((tc.state / "swift-tmpdir").read_text().strip())
+        self.assertEqual(used.parent, tc.tmpdir)
+        self.assertRegex(used.name, r"^agentboard-swift\.\d+\.\w+$")
+
+    @_each_script
+    def test_a_failure_keeps_its_status_and_leaves_only_the_log(self, script, args, tc, co):
+        tc.flag("test-rc", "3")
+        tc.flag("swift_build_fail")
+        before = tc.temp_trees()
+        r = tc.run_script(co, script, *args)
+        self.assertEqual(r.returncode, 3 if script == "swift-test.sh" else 1)
+        self.assertEqual(tc.temp_trees(), before)
+        self.assertTrue(self._log(co, script).is_file())
+
+    def _assert_nothing_runs(self, tc):
+        # The SDK check's watchdog may orphan one `sleep 1`, see its comment.
+        self.assertEqual([p for p in tc.leftover_processes() if not p.endswith("marked-sleep 1")], [])
+
+    def test_term_to_the_script_alone_stops_swift_and_cleans_up(self):
+        for script, args in _RUNS:
+            for shell in ("/bin/bash", None):
+                for extra in ((), ("--verbose",)):
+                    with self.subTest(script=script, shell=shell, extra=extra):
+                        tc, co = self._toolchain()
+                        tc.flag("hold")
+                        before = tc.temp_trees()
+                        proc = tc.start_script(self, co, script, *args, *extra, shell=shell)
+                        _wait_until(tc.swift_starts)
+                        proc.send_signal(signal.SIGTERM)
+                        _, err = proc.communicate(timeout=20)
+                        self.assertEqual((proc.returncode, err), (143, ""))
+                        self._assert_nothing_runs(tc)
+                        self.assertEqual(tc.temp_trees(), before)
+                        self.assertTrue(self._log(co, script).is_file(),
+                                        "an interrupted run keeps its log")
+
+    def test_a_swift_that_ignores_term_is_killed(self):
+        tc, co = self._toolchain()
+        tc.flag("hold")
+        tc.flag("deaf")
+        before = tc.temp_trees()
+        proc = tc.start_script(self, co, "swift-test.sh")
+        _wait_until(tc.swift_starts)
+        proc.send_signal(signal.SIGTERM)
+        proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 143)
+        self._assert_nothing_runs(tc)
+        self.assertEqual(tc.temp_trees(), before)
+
+    @_each_script
+    def test_ctrl_c_stops_the_build_and_cleans_up(self, script, args, tc, co):
+        tc.flag("compiler")
+        before = tc.temp_trees()
+        proc = tc.start_script(self, co, script, *args)
+        _wait_until(tc.swift_starts)
+        _wait_until(lambda: sum("perl -e" in p for p in tc.leftover_processes()) >= 2)
+        os.killpg(proc.pid, signal.SIGINT)
+        _, err = proc.communicate(timeout=20)
+        self.assertEqual((proc.returncode, err), (130, ""))
+        self._assert_nothing_runs(tc)
+        self.assertEqual(tc.temp_trees(), before)
+        self.assertTrue(self._log(co, script).is_file(), "an interrupted run keeps its log")
+
+    @_each_script
+    def test_term_during_the_sdk_check_cleans_up(self, script, args, tc, co):
+        tc.flag("sleep", "30")
+        before = tc.temp_trees()
+        proc = tc.start_script(self, co, script, *args)
+        _wait_until(tc.probe_calls)
+        proc.send_signal(signal.SIGTERM)
+        proc.communicate(timeout=20)
+        self.assertEqual(proc.returncode, 143)
+        self._assert_nothing_runs(tc)
+        self.assertEqual(tc.temp_trees(), before)
+
+    @_each_script
+    def test_what_is_not_this_runs_stays(self, script, args, tc, co):
+        self._link_dir(tc, "old")
+        other = tc.macros / "@__swiftmacro_9OtherProj3FooV.swift"
+        other.write_text("")
+        live = tc.tmpdir / f"agentboard-swift.{os.getpid()}.abcdef"
+        live.mkdir()
+        (tc.tmpdir / "agentboard-swift.99999999.link").symlink_to(live)
+        before = tc.temp_trees()
+        r = tc.run_script(co, script, *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(tc.temp_trees(), before)
+
+    @_each_script
+    def test_new_link_folders_with_anything_else_in_them_stay(self, script, args, tc, co):
+        # Made while swift runs, so only their shape tells them apart.
+        tc.flag("hold")
+        proc = tc.start_script(self, co, script, *args)
+        _wait_until(tc.swift_starts)
+        (self._link_dir(tc, "content") / "file").write_text("x")
+        (self._link_dir(tc, "nonempty") / _KEEP).write_text("x")
+        (tc.user_temp / "TemporaryDirectory.bare").mkdir()
+        target = tc.tmp / "target"
+        target.mkdir()
+        (target / _KEEP).write_text("")
+        (tc.user_temp / "TemporaryDirectory.symlink").symlink_to(target)
+        (tc.state / "hold").unlink()
+        _, err = proc.communicate(timeout=20)
+        self.assertEqual((proc.returncode, err), (0, ""))
+        self.assertEqual(sorted(p.name for p in tc.user_temp.glob("Temp*")),
+                         [f"TemporaryDirectory.{n}" for n in
+                          ("bare", "content", "nonempty", "symlink")])
+        self.assertTrue((target / _KEEP).exists())
+
+    def test_link_folders_stay_while_another_build_runs(self):
+        busy = ([(70, 1, "/usr/bin/swiftc")], [(70, 1, "/X/swift-build")],
+                [(70, 1, "/X/swift-run"), (71, 70, "/usr/bin/clang")], [(70, 1, "/X/swift-sdk")],
+                [(70, 1, "/A b/xcodebuild")], [(70, 1, "/X/SWBBuildService"), (71, 70, "/usr/bin/clang")],
+                [(70, 1, "/X/swift-frontend")])
+        script, args = _RUNS[1]
+        for processes in busy:
+            with self.subTest(processes=processes):
+                tc, co = self._toolchain()
+                tc.set_processes(*processes)
+                r = tc.run_script(co, script, *args)
+                self.assertEqual((r.returncode, r.stderr), (0, ""))
+                left = tc.user_temp / "TemporaryDirectory.run"
+                self.assertTrue((left / _KEEP).exists())
+                self.assertEqual(list(tc.macros.iterdir()), [], "macro files go all the same")
+                self.assertEqual(list(tc.tmpdir.iterdir()), [])
+                (left / _KEEP).unlink()
+                left.rmdir()
+                r = tc.run_script(co, script, *args, "--verbose")
+                self.assertIn(f"note: another Swift build is running; left {left}",
+                              [line.strip() for line in r.stderr.splitlines()])
+
+    @_each_script
+    def test_an_idle_editor_does_not_count_as_a_build(self, script, args, tc, co):
+        tc.set_processes((70, 1, "/X/swift-plugin-server"), (71, 1, "/X/sourcekit-lsp"),
+                         (72, 1, "/X/SourceKitService"), (73, 1, "/X/Xcode"),
+                         (74, 73, "/X/SWBBuildService"), (75, 1, "/X/com.apple.dt.SKAgent"),
+                         (76, 75, "/X/swift-frontend"))
+        before = tc.temp_trees()
+        r = tc.run_script(co, script, *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(tc.temp_trees(), before)
+
+    @_each_script
+    def test_a_killed_runs_folder_goes_with_the_next_run(self, script, args, tc, co):
+        dead = subprocess.Popen(["/usr/bin/true"])
+        dead.wait()
+        stale = tc.tmpdir / f"agentboard-swift.{dead.pid}.abcdef"
+        (stale / "TemporaryDirectory.x").mkdir(parents=True)
+        r = tc.run_script(co, script, *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(list(tc.tmpdir.iterdir()), [])
+
+    @_each_script
+    def test_a_killed_runs_folder_stays_while_its_build_runs(self, script, args, tc, co):
+        # The next run is in another checkout, so the lock on app/ doesn't
+        # make it wait for that build.
+        tc.flag("hold")
+        killed = tc.start_script(self, co, script, *args)
+        _wait_until(tc.swift_starts)
+        killed.kill()
+        killed.wait(timeout=20)
+        used = Path((tc.state / "swift-tmpdir").read_text().strip())
+        other, other_co = self._toolchain()
+        for done in (False, True):
+            if done:
+                (tc.state / "hold").unlink()
+                killed.communicate(timeout=20)
+                _wait_until(lambda: not tc.leftover_processes())
+            r = other.run_script(other_co, script, *args, TMPDIR=str(tc.tmpdir))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(list(tc.tmpdir.iterdir()), [] if done else [used])
+            self.assertEqual((used / "TemporaryDirectory.a" / _KEEP).exists(), not done)
+
+    @_each_script
+    def test_no_temp_folder_is_one_error_line(self, script, args, tc, co):
+        r = tc.run_script(co, script, *args, TMPDIR=str(tc.tmp / "missing"))
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("could not create a temporary directory", _one_line(r.stderr))
+        self.assertEqual(tc.swift_starts(), [])
+
+
+@unittest.skipUnless(sys.platform == "darwin", "build-app.sh/swift-test.sh are macOS-only")
+class AppDirLockTests(unittest.TestCase):
+    """Runs in one checkout wait for each other, on a lock on app/ itself."""
+
+    WAITING = "waiting for another build or test run in app/ to finish\n"
+
+    def setUp(self):
+        self.tc = _FakeToolchain(_tmpdir(self, "agentboard-lock-"), working=("MacOSX27.0.sdk",))
+        self.tc.flag("test-output", _PASSING_RUN)
+        self.co = self.tc.make_checkout()
+
+    def _hold(self, script, args):
+        """script, now in its stub swift, which "hold" keeps running."""
+        self.tc.flag("hold")
+        started = len(self.tc.swift_starts())
+        proc = self.tc.start_script(self, self.co, script, *args)
+        _wait_until(lambda: len(self.tc.swift_starts()) > started)
+        return proc
+
+    def test_a_second_run_waits_for_the_first(self):
+        for (first, first_args), (second, second_args) in (_RUNS, _RUNS[::-1]):
+            with self.subTest(first=first):
+                holder = self._hold(first, first_args)
+                started = len(self.tc.swift_starts())
+                waiter = self.tc.start_script(self, self.co, second, *second_args)
+                self.assertEqual(waiter.stderr.readline(), self.WAITING)
+                time.sleep(0.5)
+                self.assertEqual(len(self.tc.swift_starts()), started)
+                (self.tc.state / "hold").unlink()
+                for proc in (holder, waiter):
+                    proc.communicate(timeout=20)
+                    self.assertEqual(proc.returncode, 0)
+                self.assertEqual(len(self.tc.swift_starts()), started + 1)
+
+    def test_a_build_outliving_its_killed_script_still_holds_the_lock(self):
+        holder = self._hold(*_RUNS[0])
+        holder.kill()
+        holder.communicate(timeout=20)
+        waiter = self.tc.start_script(self, self.co, "build-app.sh", "--no-install")
+        self.assertEqual(waiter.stderr.readline(), self.WAITING)
+        time.sleep(0.5)
+        self.assertEqual(self.tc.swift_starts(), ["test"])
+        (self.tc.state / "hold").unlink()
+        waiter.communicate(timeout=20)
+        self.assertEqual(waiter.returncode, 0)
+        self.assertEqual(list(self.tc.tmpdir.iterdir()), [], "the killed run's folder went too")
+
+    def test_an_interrupted_waiter_leaves_the_holder_and_its_log_alone(self):
+        holder = self._hold(*_RUNS[0])
+        log = self.co / "app" / "build" / "swift-test.log"
+        waiter = self.tc.start_script(self, self.co, "swift-test.sh")
+        self.assertEqual(waiter.stderr.readline(), self.WAITING)
+        waiter.send_signal(signal.SIGTERM)
+        waiter.communicate(timeout=20)
+        self.assertEqual(waiter.returncode, 143)
+        self.assertTrue(log.is_file())
+        self.assertIsNone(holder.poll())
+        (self.tc.state / "hold").unlink()
+        holder.communicate(timeout=20)
+        self.assertEqual(holder.returncode, 0)
+
+    def test_clean_waits_unless_told_not_to(self):
+        holder = self._hold("build-app.sh", ("--no-install",))
+        build = self.co / "app" / ".build"
+        build.mkdir(exist_ok=True)
+        r = self.tc.run_script(self.co, "build-app.sh", "--clean", "--no-wait", merge=True)
+        self.assertEqual((r.returncode, r.stdout), (1, "another build or test run is using app/.build\n"))
+        self.assertTrue(build.is_dir())
+        waiter = self.tc.start_script(self, self.co, "swift-test.sh", "--clean")
+        self.assertEqual(waiter.stderr.readline(), self.WAITING)
+        self.assertTrue(build.is_dir())
+        (self.tc.state / "hold").unlink()
+        holder.communicate(timeout=20)
+        self.assertEqual(holder.returncode, 0)
+        self.assertEqual(waiter.communicate(timeout=20)[0], "removed app/.build\n")
+        self.assertFalse(build.exists())
+
+    def test_without_perl_the_run_goes_on_with_a_note(self):
+        for script, args in _RUNS:
+            with self.subTest(script=script):
+                path = self.co / "scripts" / script
+                path.write_text(path.read_text().replace("/usr/bin/perl", "/nonexistent/perl"))
+                r = self.tc.run_script(self.co, script, *args)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn("note: could not lock app/", _one_line(r.stderr))
+
+
+@unittest.skipUnless(sys.platform == "darwin", "build-app.sh/swift-test.sh are macOS-only")
+class InterruptedSuiteTests(unittest.TestCase):
+    def test_ctrl_c_leaves_no_script_and_no_folder(self):
+        tmp = _tmpdir(self, "agentboard-interrupted-")
+        (tmp / "tmpdir").mkdir()
+        suite = tmp / "suite.py"
+        suite.write_text(f"""import sys, unittest
+sys.path.insert(0, {str(SCRIPTS_DIR.parent / "core")!r})
+from tests import test_install_script as t
+class One(unittest.TestCase):
+    def test_one(self):
+        tc = t._FakeToolchain(t._tmpdir(self, "agentboard-inner-"), working=("MacOSX27.0.sdk",))
+        tc.flag("hold")
+        tc.start_script(self, tc.make_checkout(), "swift-test.sh")
+        t._wait_until(tc.swift_starts)
+        print("holding")
+        raise KeyboardInterrupt
+unittest.main()
+""")
+        r = subprocess.run([sys.executable, str(suite)], cwd=tmp, capture_output=True, text=True,
+                           env={**os.environ, "TMPDIR": str(tmp / "tmpdir")}, timeout=60)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(r.stdout, "holding\n", r.stderr)
+        self.assertEqual(list((tmp / "tmpdir").iterdir()), [])
+        running = subprocess.run(["pgrep", "-fl", re.escape(str(tmp))], capture_output=True, text=True)
+        self.assertEqual(running.stdout, "")
+
+
+@unittest.skipUnless(sys.platform == "darwin", "install.sh is macOS-only")
+class InstallClearsTheBuildCacheTests(unittest.TestCase):
+    """install.sh removes app/.build after a successful app install, on a
+    temp checkout with the stub toolchain, never the real app/.build."""
+
+    def setUp(self):
+        self.tc = _FakeToolchain(_tmpdir(self, "agentboard-cache-"), working=("MacOSX27.0.sdk",))
+        self.co = self.tc.make_checkout()
+        for name in ("bin", "agentboard"):
+            subprocess.run(["rm", "-rf", str(self.co / "core" / name)], check=True)
+            subprocess.run(["cp", "-R", str(REAL_CORE_DIR / name), str(self.co / "core" / name)], check=True)
+        install = self.co / "scripts" / "install.sh"
+        install.write_text(INSTALL_SH.read_text())
+        install.chmod(0o755)
+        (self.tc.tmp / "home").mkdir()
+        self.apps = self.tc.tmp / "apps"
+        self.build = self.co / "app" / ".build"
+        self.build.mkdir()
+        for cmd in ("open", "osascript"):
+            _write_executable(self.tc.bin / cmd, "exit 0")
+
+    def _install(self, *args):
+        env = {"AGENTBOARD_HOME": str(self.tc.tmp / "data"),
+               "AGENTBOARD_CORE_DIR": str(self.tc.tmp / "share" / "core")}
+        return self.tc.run_script(self.co, "install.sh", "--no-hooks", "--prefix", str(self.apps),
+                                  *args, merge=True, **env)
+
+    def test_cleared_after_a_successful_install(self):
+        r = self._install()
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertEqual(r.stdout.count("cleared the build cache"), 1, r.stdout)
+        self.assertFalse(self.build.exists())
+        self.assertTrue((self.apps / "AgentBoard.app").is_dir())
+
+    def test_kept_when_asked_or_when_no_app_was_built(self):
+        for args in (("--keep-build-cache",), ("--no-app",), ("--dry-run",)):
+            with self.subTest(args=args):
+                r = self._install(*args)
+                self.assertEqual(r.returncode, 0, r.stdout)
+                self.assertNotIn("cleared the build cache", r.stdout)
+                self.assertEqual("would clear the build cache" in r.stdout, args == ("--dry-run",))
+                self.assertTrue(self.build.is_dir())
+        self.assertNotIn("would clear", self._install("--dry-run", "--keep-build-cache").stdout)
+
+    def test_kept_after_a_failed_build(self):
+        self.tc.flag("swift_build_fail")
+        r = self._install()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertTrue(self.build.is_dir())
+
+    def test_kept_after_a_refused_bundle(self):
+        _fake_plist(self.apps / "AgentBoard.app", "com.example.other")
+        r = self._install()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("doesn't look like AgentBoard", r.stdout)
+        self.assertTrue(self.build.is_dir())
+
+    def test_a_busy_lock_skips_with_a_note(self):
+        # Another build takes the lock between this install's own build and
+        # its cleanup: `open` is the step in between.
+        _write_executable(self.tc.bin / "open", f"""
+/usr/bin/perl -e 'use Fcntl q(:flock); open(my $d, q(<), $ARGV[0]) or die; flock($d, LOCK_EX) or die;
+  open(my $f, q(>), $ARGV[1]); close($f); sleep 60' "{self.co}/app" "{self.tc.tmp}/locked" >/dev/null 2>&1 &
+echo $! > "{self.tc.tmp}/locker"
+while [[ ! -f "{self.tc.tmp}/locked" ]]; do /bin/sleep 0.05; done""")
+        r = self._install()
+        os.kill(int((self.tc.tmp / "locker").read_text()), signal.SIGKILL)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        self.assertIn("note: build cache not cleared: another build or test run is using app/.build",
+                      r.stdout)
+        self.assertTrue(self.build.is_dir())
 
 
 FAKE_BUILDER = Path(__file__).resolve().parent / "fixtures" / "fake-build-settings.py"

@@ -143,5 +143,13 @@ class AppTestsUseMemoryDefaultsTests(unittest.TestCase):
         self.assertEqual(defs, ["TestDefaults.swift"])
 
 
+class AppTestsUseThePrivateTempFolderTests(unittest.TestCase):
+    def test_temp_files_go_through_test_temp(self):
+        # Both ignore TMPDIR, so an interrupted run would leave the files.
+        found = [path.name for path in APP_TESTS.rglob("*.swift") if path.name != "TestTemp.swift"
+                 and re.search(r"\btemporaryDirectory\b|\bNSTemporaryDirectory\b", path.read_text())]
+        self.assertEqual(found, [], "use TestTemp.directory instead")
+
+
 if __name__ == "__main__":
     unittest.main()

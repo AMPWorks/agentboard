@@ -18,11 +18,13 @@ export PYTHONDONTWRITEBYTECODE=1
 
 NO_INSTALL=0
 CLEAN=0
+NO_WAIT=0
 PREFIX_SET=0
 # Quiet by default: step lines and tool output go to $BUILD_LOG only, and
 # the terminal gets the SDK note (if any) plus one summary line, or the
 # failing lines plus the log path. --verbose / AGENTBOARD_VERBOSE=1 shows
-# everything as it runs (and still writes the log).
+# everything as it runs. The log stays only when its path was printed or the
+# run was interrupted.
 VERBOSE=0
 case "${AGENTBOARD_VERBOSE:-}" in
   ''|0) ;;
@@ -43,6 +45,10 @@ while [[ $# -gt 0 ]]; do
       CLEAN=1
       shift
       ;;
+    --no-wait)
+      NO_WAIT=1
+      shift
+      ;;
     --prefix)
       if [[ $# -lt 2 ]]; then
         echo "error: --prefix requires a directory argument" >&2
@@ -55,20 +61,283 @@ while [[ $# -gt 0 ]]; do
     *)
       echo "Unknown argument: $1" >&2
       echo "Usage: $0 [--no-install] [--prefix DIR] [--verbose]" >&2
-      echo "       $0 --clean   (remove app/.build and exit; the next build is a full one)" >&2
+      echo "       $0 --clean [--no-wait]   (remove app/.build and exit; the next build is a full one)" >&2
       exit 1
       ;;
   esac
 done
 INSTALL_DIR="$PREFIX"
 
+RUN_LOG="$BUILD_LOG"
+
+# -- Run helpers: one run's temp files, processes, lock and log --------------
+# This section, down to its end marker, is identical in build-app.sh and
+# swift-test.sh. Duplicated rather than shared so each works standalone; the
+# tests compare the two. Each caller sets RUN_LOG first.
+RUN_TMP_BASE=""      # where this run's private TMPDIR lives, once it may exist
+USER_TEMP=""         # the per-user temp folder, once swift has been started
+LINK_DIRS_BEFORE=""  # its TemporaryDirectory.* folders at that moment
+LOG_STARTED=0        # 1 once RUN_LOG is this run's own
+KEEP_LOG=0           # 1 once its path was printed, or the run was interrupted
+
+# Runs a function or command in the background and returns its status.
+# Waiting with `wait` lets a signal trap run at once instead of after the
+# command. The process group of its own keeps Ctrl-C away from it: the trap
+# must find the process tree whole to be able to stop it (see stop_run).
+run_waiting() {
+  local rc=0
+  set -m
+  { set +m; "$@"; } </dev/null &
+  set +m
+  wait "$!" || rc=$?
+  return "$rc"
+}
+
+# Prints those of the pids in $1 that are alive, and all their descendants.
+process_tree() {
+  ps -axo pid=,ppid= | awk -v roots="$1" '
+    BEGIN { n = split(roots, r, " "); for (i = 1; i <= n; i++) want[r[i]] = 1 }
+    { parent[$1] = $2 }
+    END {
+      do {
+        more = 0
+        for (p in parent) if (!(p in want) && (parent[p] in want)) { want[p] = 1; more = 1 }
+      } while (more)
+      for (p in want) if (p in parent || NR == 0) print p
+    }'
+}
+
+# Stops whatever this run still has going. Signalling swift alone is not
+# enough: on SIGINT and SIGTERM alike SwiftPM exits and leaves its compilers,
+# each in a process group of its own, running (seen with Swift 6.4). So
+# freeze the tree until it no longer grows, then end all of it.
+stop_run() {
+  local roots pids="" more p i nl=$'\n'
+  roots="$(jobs -p)"
+  roots="${roots//$nl/ }"
+  [[ -n "$roots" ]] || return 0
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    more=""
+    for p in $(process_tree "$roots $pids"); do
+      case " $pids " in *" $p "*) ;; *) more="$more $p" ;; esac
+    done
+    [[ -n "$more" ]] || break
+    kill -STOP $more
+    pids="$pids$more"
+  done
+  [[ -n "$pids" ]] || return 0
+  kill -TERM $pids
+  kill -CONT $pids
+  for i in {1..50}; do
+    more=""
+    for p in $pids; do
+      if kill -0 "$p"; then more="$more $p"; fi
+    done
+    [[ -n "$more" ]] || break
+    if [[ "$i" -eq 30 ]]; then kill -KILL $more; fi
+    /bin/sleep 0.1
+  done
+  if [[ -z "$more" ]]; then wait; fi
+}
+
+# The EXIT trap. Keeps the exit status and never fails the run.
+clean_up_run() {
+  local rc=$? dir
+  set +e
+  trap '' INT TERM HUP
+  stop_run 2>/dev/null
+  clear_user_temp
+  if [[ -n "$RUN_TMP_BASE" ]]; then
+    for dir in "$RUN_TMP_BASE"/agentboard-swift."$$".*; do
+      if [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]]; then rm -rf -- "$dir"; fi
+    done
+  fi
+  if [[ "$LOG_STARTED" -eq 1 && "$KEEP_LOG" -eq 0 ]]; then rm -f -- "$RUN_LOG"; fi
+  exit "$rc"
+}
+
+# Takes an exclusive flock on the open directory at fd $1. Returns 1 when
+# another process has it and $2 is "nowait", 2 when it can't tell.
+lock_fd() {
+  /usr/bin/perl -e 'use Fcntl q(:flock); open(my $dir, q(<&=), $ARGV[0]) or exit 2;
+    exit 0 if flock($dir, $ARGV[1] ? LOCK_EX | LOCK_NB : LOCK_EX);
+    exit($!{EWOULDBLOCK} ? 1 : 2);' "$1" "${2:-}" 2>/dev/null
+}
+
+# Takes the lock on app/ that only one build, test run or --clean may hold.
+# It replaces SwiftPM's own, a file in $TMPDIR that runs with a private
+# TMPDIR don't share, and also covers app/build. The lock is on the
+# directory itself, so it leaves no file, and the kernel drops it when the
+# last process holding fd 9 ends: swift inherits it, so a build that
+# outlives a killed script still counts. With "nowait", returns 1 when the
+# lock is busy.
+lock_app_dir() {
+  local rc=0
+  if { exec 9<"$APP_DIR"; } 2>/dev/null; then
+    lock_fd 9 nowait || rc=$?
+  else
+    rc=2
+  fi
+  if [[ "$rc" -eq 1 ]]; then
+    if [[ "${1:-}" == "nowait" ]]; then return 1; fi
+    echo "waiting for another build or test run in app/ to finish" >&2
+    rc=0
+    run_waiting lock_fd 9 || rc=$?
+  fi
+  if [[ "$rc" -ne 0 ]]; then
+    echo "note: could not lock app/; don't run another build or test run at the same time" >&2
+  fi
+  return 0
+}
+
+# Gives the run a private TMPDIR, removed by clean_up_run, and removes those
+# of runs that were killed before they could. The name carries the pid, and
+# fd 8 a lock on the folder that swift inherits: a killed run's build, maybe
+# in another checkout, still uses its folder, which stays until it has ended.
+make_run_tmpdir() {
+  local base="${TMPDIR:-/tmp}" dir pid i
+  RUN_TMP_BASE="$(cd -- "$base" 2>/dev/null && pwd)" || RUN_TMP_BASE=""
+  if [[ -n "$RUN_TMP_BASE" ]]; then
+    for dir in "$RUN_TMP_BASE"/agentboard-swift.*.*; do
+      [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || continue
+      pid="${dir##*/agentboard-swift.}"
+      pid="${pid%%.*}"
+      case "$pid" in ''|*[!0-9]*|"$$") continue ;; esac
+      if kill -0 "$pid" 2>/dev/null; then continue; fi
+      # Several tries: a build that has just ended, which lock_app_dir may have
+      # waited for, can drop its lock on app/ a moment before this one.
+      for i in 1 2 3 4 5; do
+        ( exec 8<"$dir" && lock_fd 8 nowait && rm -rf -- "$dir" ) 2>/dev/null && break
+        /bin/sleep 0.1
+      done
+    done
+    dir="$(mktemp -d "$RUN_TMP_BASE/agentboard-swift.$$.XXXXXX" 2>/dev/null)" || dir=""
+  fi
+  if [[ -z "$RUN_TMP_BASE" || -z "$dir" ]]; then
+    echo "error: could not create a temporary directory in $base" >&2
+    exit 1
+  fi
+  if { exec 8<"$dir"; } 2>/dev/null; then lock_fd 8 nowait || true; fi
+  export TMPDIR="$dir"
+}
+
+# pick_fallback_sdkroot without the lock's fd: its watchdog may outlive the
+# run by a second.
+pick_sdkroot() {
+  exec 9<&-
+  pick_fallback_sdkroot
+}
+
+swift_in_app() {
+  cd "$APP_DIR" || exit 1
+  exec swift "$@"
+}
+
+# Runs swift in app/ with its output appended to RUN_LOG, and on the terminal
+# too when $1 is 1. Returns swift's status.
+run_swift() {
+  local stream="$1" rc=0 user_temp tee_pid
+  shift
+  user_temp="$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)" || user_temp=""
+  user_temp="${user_temp%/}"
+  if [[ -n "$user_temp" && -d "$user_temp" ]] && LINK_DIRS_BEFORE="$(link_dirs "$user_temp")"; then
+    USER_TEMP="$user_temp"
+  fi
+  if [[ "$stream" -eq 1 ]]; then
+    # A named pipe, not `| tee`: swift must stay a job of this shell.
+    mkfifo "$TMPDIR/output"
+    tee -a "$RUN_LOG" <"$TMPDIR/output" 8<&- 9<&- &
+    tee_pid=$!
+    run_waiting swift_in_app "$@" >"$TMPDIR/output" 2>&1 || rc=$?
+    wait "$tee_pid" || true
+  else
+    run_waiting swift_in_app "$@" >>"$RUN_LOG" 2>&1 || rc=$?
+  fi
+  return "$rc"
+}
+
+# The folders SwiftPM and the Swift driver make for one step, in $1.
+link_dirs() {
+  /usr/bin/find "$1/" -maxdepth 1 -type d -name 'TemporaryDirectory.*' 2>/dev/null
+}
+
+# True while this user has a Swift build going (or ps can't tell). Tools an
+# idle editor keeps don't count: swift-plugin-server, sourcekit-lsp and
+# SourceKitService aren't listed, Xcode's build service only counts with
+# children, and SKAgent's type checker not at all.
+swift_build_running() {
+  ps -axo uid=,pid=,ppid=,comm= 2>/dev/null | awk -v uid="$UID" '
+    {
+      pid = $2; user[pid] = $1; parent[pid] = $3; children[$3] = 1
+      sub(/^ *[0-9]+ +[0-9]+ +[0-9]+ +/, "")
+      sub(/.*\//, "")
+      name[pid] = $0
+    }
+    END {
+      if (NR == 0) exit 0
+      for (pid in name) {
+        if (user[pid] != uid) continue
+        if (name[pid] ~ /^(SWB|XCB)BuildService$/ && (pid in children)) exit 0
+        if (name[pid] == "swift-frontend" && name[parent[pid]] == "com.apple.dt.SKAgent") continue
+        if (name[pid] ~ /^(swift-(build|run|test|package|sdk|driver|frontend)|swiftc|xcodebuild)$/) exit 0
+      }
+      exit 1
+    }'
+}
+
+# Removes what the run left in the per-user temp folder, which the compiler
+# and the link step use whatever TMPDIR says: AgentBoard's own macro
+# expansions, and the link step's folder. Only the folder's age and content
+# tell whose it is, so it goes only when it is new since swift started, holds
+# nothing but an empty .keep-directory, and no Swift build is running.
+clear_user_temp() {
+  local dir keep new="" nl=$'\n'
+  [[ -n "$USER_TEMP" ]] || return 0
+  /usr/bin/find "$USER_TEMP/swift-generated-sources" -maxdepth 1 -type f \
+    \( -name '@__swiftmacro_*10AgentBoard*.swift' -o -name '@__swiftmacro_*15AgentBoardTests*.swift' \) \
+    -delete 2>/dev/null
+  while IFS= read -r dir; do
+    keep="$dir/.keep-directory"
+    case "$nl$LINK_DIRS_BEFORE$nl" in *"$nl$dir$nl"*) continue ;; esac
+    [[ -d "$dir" && ! -L "$dir" && -O "$dir" ]] || continue
+    [[ -f "$keep" && ! -L "$keep" && ! -s "$keep" ]] || continue
+    [[ "$(ls -A "$dir" 2>/dev/null)" == ".keep-directory" ]] || continue
+    new="$new$dir$nl"
+  done < <(link_dirs "$USER_TEMP")
+  [[ -n "$new" ]] || return 0
+  if swift_build_running; then
+    if [[ "$VERBOSE" -eq 1 ]]; then
+      echo "note: another Swift build is running; left ${new//$nl/ }" >&2
+    fi
+    return 0
+  fi
+  while IFS= read -r dir; do
+    if [[ -n "$dir" ]]; then rm -f -- "$dir/.keep-directory" && rmdir "$dir"; fi
+  done <<<"$new" 2>/dev/null
+  return 0
+}
+# -- End of the run helpers --------------------------------------------------
+
+trap clean_up_run EXIT
+trap 'KEEP_LOG=1; exit 130' INT
+trap 'KEEP_LOG=1; exit 143' TERM HUP
+
 # --clean removes SwiftPM's build directory, which swift-test.sh shares, and
 # builds nothing. Alone only: with a build option it could be taken for "a
-# clean build".
+# clean build". --no-wait (for install.sh) gives up when a build has the lock.
+if [[ "$NO_WAIT" -eq 1 && "$CLEAN" -eq 0 ]]; then
+  echo "error: --no-wait only goes with --clean" >&2
+  exit 1
+fi
 if [[ "$CLEAN" -eq 1 ]]; then
   if [[ "$NO_INSTALL" -eq 1 || "$PREFIX_SET" -eq 1 ]]; then
     echo "error: --clean only removes app/.build; run it without --no-install/--prefix" >&2
     exit 1
+  fi
+  if [[ "$NO_WAIT" -eq 1 ]]; then
+    lock_app_dir nowait || { echo "another build or test run is using app/.build" >&2; exit 1; }
+  else
+    lock_app_dir
   fi
   if [[ -e "$APP_DIR/.build" || -L "$APP_DIR/.build" ]]; then
     rm -rf -- "$APP_DIR/.build"
@@ -279,7 +548,10 @@ if ! command -v swift >/dev/null 2>&1; then
   exit 1
 fi
 
+lock_app_dir
+make_run_tmpdir
 mkdir -p "$BUILD_DIR"
+LOG_STARTED=1
 : > "$BUILD_LOG"
 
 # A step line: on the terminal only with --verbose, always in the log.
@@ -301,6 +573,7 @@ run_step() {
   if ! "$@" >>"$BUILD_LOG" 2>&1; then
     echo "error: $1 failed:" >&2
     tail -n 20 "$BUILD_LOG" >&2
+    KEEP_LOG=1
     echo "full log: $BUILD_LOG" >&2
     exit 1
   fi
@@ -308,7 +581,8 @@ run_step() {
 
 # Pick the SDK before anything else is printed, so the note (if any) comes
 # first. A no-op on a toolchain whose default SDK builds SwiftUI macros.
-SDK_CHOICE="$(pick_fallback_sdkroot)" || exit 1
+run_waiting pick_sdkroot >"$TMPDIR/sdkroot" || exit 1
+SDK_CHOICE="$(cat "$TMPDIR/sdkroot")"
 if [[ -n "$SDK_CHOICE" ]]; then
   export SDKROOT="$SDK_CHOICE"
   say "==> using SDKROOT=$SDK_CHOICE"
@@ -372,11 +646,7 @@ PYEOF
 
 say "==> swift build -c release"
 BUILD_RC=0
-if [[ "$VERBOSE" -eq 1 ]]; then
-  (cd "$APP_DIR" && swift build -c release) 2>&1 | tee -a "$BUILD_LOG" || BUILD_RC=$?
-else
-  (cd "$APP_DIR" && swift build -c release) >>"$BUILD_LOG" 2>&1 || BUILD_RC=$?
-fi
+run_swift "$VERBOSE" build -c release || BUILD_RC=$?
 if [[ "$BUILD_RC" -ne 0 ]]; then
   if [[ "$VERBOSE" -ne 1 ]]; then
     # The compiler colors its diagnostics even into a file: strip the
@@ -389,6 +659,7 @@ if [[ "$BUILD_RC" -ne 0 ]]; then
     fi
     printf '%s\n' "$EXCERPT" >&2
   fi
+  KEEP_LOG=1
   echo "full log: $BUILD_LOG" >&2
   exit "$BUILD_RC"
 fi

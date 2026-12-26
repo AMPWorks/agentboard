@@ -40,12 +40,12 @@ struct SoundChoiceTests {
     }
 
     @Test func aMissingFileResolvesToNil() {
-        let path = NSTemporaryDirectory() + "agentboard-missing-\(UUID().uuidString).wav"
+        let path = TestTemp.directory.appendingPathComponent("agentboard-missing-\(UUID().uuidString).wav").path
         #expect(SoundChoice.file(path).resolvedURL() == nil)
     }
 
     @Test func aDirectoryResolvesToNil() {
-        #expect(SoundChoice.file(NSTemporaryDirectory()).resolvedURL() == nil)
+        #expect(SoundChoice.file(TestTemp.directory.path).resolvedURL() == nil)
     }
 
     @Test func noneResolvesToNil() {
@@ -69,7 +69,7 @@ struct SoundChoiceTests {
     }
 
     @Test func anUnreadableSoundsFolderListsNothing() {
-        let missing = URL(fileURLWithPath: NSTemporaryDirectory() + "agentboard-none-\(UUID().uuidString)")
+        let missing = TestTemp.directory.appendingPathComponent("agentboard-none-\(UUID().uuidString)")
         #expect(SoundChoice.systemSoundNames(in: missing).isEmpty)
     }
 
@@ -165,7 +165,7 @@ struct TempSoundsDir {
     let url: URL
 
     init() throws {
-        url = FileManager.default.temporaryDirectory
+        url = TestTemp.directory
             .appendingPathComponent("agentboard-sounds-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     }

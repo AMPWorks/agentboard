@@ -154,7 +154,7 @@ struct MachinesModelTests {
 @Suite("DiagnosticsFiles")
 struct DiagnosticsFilesTests {
     @Test func theLogsAreReadFromTheGivenDirectory() throws {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemp.directory
             .appendingPathComponent("agentboard-diagnostics-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }

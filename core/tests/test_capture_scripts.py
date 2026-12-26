@@ -62,5 +62,30 @@ class FlatCaptureTests(unittest.TestCase):
         self.assertIn("could not check", unreadable.stdout)
 
 
+class CleanupIsArmedFirstTests(unittest.TestCase):
+    def test_the_exit_trap_comes_before_the_first_temp_file(self):
+        for name in ("capture-dashboard.sh", "capture-popover.sh", "measure-window-leak.sh"):
+            with self.subTest(script=name):
+                text = (SCRIPTS / name).read_text()
+                self.assertLess(text.index("\ntrap cleanup EXIT\n"), text.index("$(mktemp"))
+
+    def test_a_failed_copy_of_the_app_leaves_nothing(self):
+        # capture-popover.sh from NAME= to the copy, which writes part of the
+        # file and fails.
+        text = (SCRIPTS / "capture-popover.sh").read_text()
+        body = re.search(r'^NAME=.*?^cp "\$BINARY" "\$APP"$', text, re.M | re.S).group(0)
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ("work", "tmpdir", "home"):
+                Path(tmp, name).mkdir()
+            result = bash('cp() { echo part > "$2"; ls "$WORK_DIR/bin"; return 1; }\n'
+                          'defaults() { :; }\nDOMAINS_BEFORE=""\nBINARY=/bin/ls\n'
+                          f'WORK_DIR="{tmp}/work"\n{body}\necho not reached',
+                          TMPDIR=f"{tmp}/tmpdir", HOME=f"{tmp}/home")
+            self.assertEqual((result.returncode, result.stderr), (1, ""))
+            self.assertRegex(result.stdout, r"^AgentBoardCapture\d+\n$")
+            self.assertEqual(list(Path(tmp, "work", "bin").iterdir()), [])
+            self.assertEqual(list(Path(tmp, "tmpdir").iterdir()), [])
+
+
 if __name__ == "__main__":
     unittest.main()

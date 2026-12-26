@@ -31,6 +31,7 @@ All setup is done by the scripts in `scripts/`; nothing here should be hand-edit
 
 ```
 scripts/install.sh [--no-hooks] [--no-app] [--dry-run] [--prefix DIR] [--enable-codex-hooks]
+                   [--keep-build-cache]
 scripts/uninstall.sh [--no-hooks] [--no-app] [--purge-data] [--dry-run] [--prefix DIR]
 ```
 
@@ -51,6 +52,11 @@ get no menu bar app. Install Xcode Command Line Tools and re-run `install.sh` la
 Command Line Tools older than 16 are different: they are found, but can't build the app (it needs
 Swift 6), so the install stops with an error at that step, before the hooks and the backfill. Update
 them in Software Update, or pass `--no-app`.
+
+Once everything has succeeded and the app is installed, `install.sh` removes SwiftPM's build cache
+`app/.build` (about 800 MB) from the checkout, so the next build is a full one. Pass
+`--keep-build-cache` when you install repeatedly while developing. The cache also stays with
+`--no-app`, after any failure, and, with a `note:`, while another build is using it.
 
 `install.sh` looks for an interpreter in this order: `AGENTBOARD_PYTHON3` (an explicit path, if
 set), then `python3`, then `python3.14`, `python3.13`, `python3.12`, `python3.11` on `PATH`, taking
@@ -216,9 +222,11 @@ and re-run `install.sh` (or set `AGENTBOARD_CORE_DIR` to a new location instead)
 `app/build/AgentBoard.app` (bundled `core/` CLI, `Info.plist`, ad-hoc signature) and, without
 `--no-install`, copies it to `--prefix` (default `~/Applications`). It is quiet: on success it
 prints one line (`built app/build/AgentBoard.app`, or `built and installed <path>`); on failure,
-the compiler's `error:` lines and `full log: app/build/build-app.log`. That log, overwritten on
-each run, holds the step lines and the full `swift build` output. `--verbose` or
-`AGENTBOARD_VERBOSE=1` (which `install.sh` passes through) prints everything as it runs.
+the compiler's `error:` lines and `full log: app/build/build-app.log`. That log holds the step
+lines and the full `swift build` output, and is kept only when the build fails or is interrupted.
+`--verbose` or `AGENTBOARD_VERBOSE=1` (which `install.sh` passes through) prints everything as it
+runs. The script removes its temp files and waits for another build in the same checkout (see
+[Testing](DEVELOPMENT.md#testing)).
 
 Before building, it checks that the default macOS SDK can expand SwiftUI's `@State` and
 `@AppStorage` with this toolchain, by typechecking a five-line SwiftUI view. Newer SDKs declare
@@ -241,7 +249,8 @@ the reason and the default SDK is used. `AGENTBOARD_SDKROOT=default` skips the c
 environment is used as is. The app's deployment target stays macOS 14 whichever SDK builds it.
 If SwiftPM ever reports module-cache mismatches after the SDK changed,
 `scripts/build-app.sh --clean` (the same as `rm -rf app/.build`) clears them. It removes that
-directory, about 800 MB, and exits without building; the next build is a full one.
+directory, about 800 MB, and exits without building; the next build is a full one. It waits for a
+build that is using the directory, or with `--no-wait` exits 1 instead.
 `scripts/swift-test.sh` applies the same check to the app's tests (see
 [Testing](DEVELOPMENT.md#testing)).
 

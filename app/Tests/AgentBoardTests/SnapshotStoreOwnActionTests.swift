@@ -15,7 +15,7 @@ struct SnapshotStoreOwnActionTests {
 
     /// A store whose CLI reads a fixture snapshot with session "a".
     private func store() throws -> (SnapshotStore, URL) {
-        let dir = FileManager.default.temporaryDirectory
+        let dir = TestTemp.directory
             .appendingPathComponent("agentboard-ownaction-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let file = dir.appendingPathComponent("snapshot.json")
