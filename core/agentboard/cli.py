@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import NamedTuple
 
+from . import __version__
 from . import backfill as backfill_mod
 from . import codexmap
 from . import db
@@ -4109,11 +4110,24 @@ def _non_negative_int(value):
     return number
 
 
+# `agentboard --version`: the same facts as the app's About window
+# (AboutInfo.swift); core/tests/test_about.py keeps the two in step.
+VERSION_TEXT = f"""\
+AgentBoard {__version__}
+Created by Adam Phelps
+Copyright 2026 AMP Works, LLC
+Licensed under the Apache License, Version 2.0
+https://www.apache.org/licenses/LICENSE-2.0"""
+
+
 def build_parser():
     # allow_abbrev=False on the parser and every subparser (add_parser does
     # not inherit it): an abbreviated flag (`--not` for `--note`) would
     # otherwise be accepted and slip past diag.redact's exact-flag match.
-    parser = argparse.ArgumentParser(prog="agentboard", allow_abbrev=False)
+    # The raw formatter keeps VERSION_TEXT's line breaks.
+    parser = argparse.ArgumentParser(prog="agentboard", allow_abbrev=False,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--version", action="version", version=VERSION_TEXT)
     sub = parser.add_subparsers(
         dest="command", required=True,
         parser_class=functools.partial(argparse.ArgumentParser, allow_abbrev=False),

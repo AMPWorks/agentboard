@@ -50,7 +50,7 @@ enum HelpContent {
                 "**The dashboard** is a full window with every session, filters by state, tool and project, and a detail pane for the selected session. Open it with **Open Dashboard** in the popover footer or the hotkey.",
             ]),
             .shortcut(keys: "⌃⌥⌘A", action: "Show or hide the dashboard from anywhere."),
-            .paragraph("The gear button (in the popover footer and the dashboard toolbar) opens **Settings…**, this **AgentBoard Help**, **Open Log** and **Quit AgentBoard**. Every button and control has a tooltip: hover over it to see what it does. The ? buttons next to section headers open the matching help topic."),
+            .paragraph("The gear button (in the popover footer and the dashboard toolbar) opens **Settings…**, this **AgentBoard Help**, **About AgentBoard** (the version you run, its author, copyright and licence, and links to the project), **Open Log** and **Quit AgentBoard**. Every button and control has a tooltip: hover over it to see what it does. The ? buttons next to section headers open the matching help topic."),
             .heading("Installing"),
             .paragraph("`scripts/install.sh` (from a checkout of AgentBoard) installs the command line tool, the hooks and the app, and imports recent history. Re-run it after an upgrade, or after installing Claude Code or Codex for the first time so the new tool gets hooks. Pass `--dry-run` to preview every change first. Building the app needs Xcode Command Line Tools 16 or newer: without any, you get the hooks only; with older ones the install stops early, so update them in Software Update first or pass `--no-app`. Codex 0.124 and newer run hooks by default; an older Codex also needs `hooks = true` under `[features]` in `~/.codex/config.toml` (`install.sh --enable-codex-hooks` adds it), and `hooks = false` there turns them off on any version. Either way, trust the new hooks with `/hooks` inside Codex. After an upgrade that changes AgentBoard's Codex hooks (`install.sh` warns when it does, as when the tool-use hooks became async), trust them again with `/hooks`: Codex skips a changed hook until you do, so AgentBoard shows no Codex tool activity meanwhile."),
         ])
@@ -132,7 +132,7 @@ enum HelpContent {
             .heading("Held list"),
             .paragraph("While the pointer is over the popover (or one of its menus is open), the list holds still: no row moves, appears or vanishes under the pointer, and the section counts, the summary line and the Updates panel stay as they were. A row whose session changed meanwhile stays in its place, dimmed; hover it to see what it is now (for example **Now in Needs you** or **No longer on the board**). A click still acts on that same session as it is now, never on whatever row took its place; a session that left the board opens in the dashboard, and its menu offers only **Show in Dashboard** and **Copy Resume Command**. The footer then shows what is waiting, such as **3 changes · Update list** (red, as **1 needs you · Update list**, when a session or update newly needs you); click it to show the newest sessions. Moving the pointer out of the popover, closing it, or typing in the search field also shows the newest list. Marking a row done, snoozing it or dismissing an update applies to that row alone. The menu bar icon, notifications and sounds keep updating the whole time."),
             .heading("Footer"),
-            .paragraph("**Open Dashboard** opens the full window, **Refresh** reloads the snapshot right away (both highlight on hover), and the gear menu holds **Settings…**, **AgentBoard Help**, **Open Log** and **Quit AgentBoard**."),
+            .paragraph("**Open Dashboard** opens the full window, **Refresh** reloads the snapshot right away (both highlight on hover), and the gear menu holds **Settings…**, **AgentBoard Help**, **About AgentBoard**, **Open Log** and **Quit AgentBoard**."),
             .paragraph("Above the buttons, one **plan usage** line per source that has numbers, led by the source's name and “usage”, such as `Claude usage · 5h 57% · 7d 70% · resets in 1h 55m` or `Codex usage · 5h 12% · 7d 31%`: how much of each limit window is used and when the soonest resets. The window names come from the source. A line turns orange at 80% and red at 95%. Hover it for each window's reset time, where the numbers were read and how old they are; numbers over an hour old say so in the line (`Claude usage as of 3h ago`), because a source is only as fresh as its last report on this Mac. A window that has already reset is left out until newer numbers arrive. With no source (an API key, Bedrock or Vertex, most gateways) there is no line at all. Sources are explained under PRs, links and integrations. **Settings → General → Show plan usage** hides the lines."),
             .heading("Size"),
             .bullets([
@@ -252,7 +252,7 @@ enum HelpContent {
                 HelpRow(key: "Project", value: "All Projects or one project."),
                 HelpRow(key: "Show hidden", value: "Also list non-interactive runs and Done sessions older than 7 days."),
                 HelpRow(key: "Refresh", value: "Reload the snapshot now."),
-                HelpRow(key: "Gear", value: "Settings…, AgentBoard Help, Open Log, Quit AgentBoard."),
+                HelpRow(key: "Gear", value: "Settings…, AgentBoard Help, About AgentBoard, Open Log, Quit AgentBoard."),
             ]),
             .heading("Session list"),
             .bullets([
@@ -515,6 +515,7 @@ enum HelpContent {
             .keyValue([
                 HelpRow(key: "`agentboard snapshot`", value: "Every session and its state. `--json` prints the JSON the app reads; `--all` includes hidden sessions. Never touches the network."),
                 HelpRow(key: "`agentboard paths`", value: "The data directory, database and installed core. `--json` for machine-readable output."),
+                HelpRow(key: "`agentboard --version`", value: "The version, author, copyright and licence, as in gear menu → **About AgentBoard**."),
                 HelpRow(key: "`agentboard logs`", value: "The diagnostic log. `--since 10m` (or `30s`, `2h`, `1d`, an ISO-8601 time), `--grep TEXT`, `--lines N` (default 200 without `--since`), `--app` to merge the app's own log lines."),
             ]),
             .heading("Acting on a session"),
@@ -556,7 +557,7 @@ enum HelpContent {
             ]),
             .heading("Hooks"),
             .keyValue([
-                HelpRow(key: "`agentboard install-hooks`", value: "Register the hooks. `--claude` / `--codex` limit it to one tool; `--dry-run` shows the change. Backs up the file first and leaves other hooks alone. On a claude-skills layered `~/.claude` it writes `settings.d/60-agentboard.json` and rebuilds `settings.json`."),
+                HelpRow(key: "`agentboard install-hooks`", value: "Register the hooks. `--claude` / `--codex` limit it to one tool; `--dry-run` shows the change. Backs up the file first and leaves other hooks alone. When `~/.claude/settings.json` is built from `settings.base.json` plus `settings.d/`, it writes `settings.d/60-agentboard.json` and rebuilds `settings.json`."),
                 HelpRow(key: "`agentboard uninstall-hooks`", value: "Remove only AgentBoard's own hook entries. `--claude`, `--codex`, `--dry-run`."),
                 HelpRow(key: "`agentboard enable-codex-hooks`", value: "Turn on `hooks = true` under `[features]` in `~/.codex/config.toml` (backed up first), for Codex older than 0.124 or to undo a `hooks = false`. On Codex 0.124 and newer, which run hooks by default, it changes nothing unless `hooks = false` is set. It refuses while the deprecated `codex_hooks = false` is set, since Codex does not document which key wins; remove that line by hand. `--dry-run` previews."),
             ]),
@@ -566,7 +567,7 @@ enum HelpContent {
                 HelpRow(key: "`AGENTBOARD_LOG_LEVEL`", value: "`debug`, `info`, `warn` or `error`; wins over config.json `log_level`."),
                 HelpRow(key: "`AGENTBOARD_USE_FIXTURE=1`", value: "Start the app on its bundled sample snapshot instead of the CLI (development)."),
                 HelpRow(key: "`AGENTBOARD_FIXTURE_PATH`", value: "Start the app on this snapshot JSON file instead of the CLI (development)."),
-                HelpRow(key: "`AGENTBOARD_OPEN_AT_LAUNCH`", value: "Open a window when the app starts: `settings`, `settings:<tab>` (`general`, `menuBar`, `notifications`, `machines`, `advanced`), `dashboard`, or `dashboard:<session key>` to also select that session (development)."),
+                HelpRow(key: "`AGENTBOARD_OPEN_AT_LAUNCH`", value: "Open a window when the app starts: `settings`, `settings:<tab>` (`general`, `menuBar`, `notifications`, `machines`, `advanced`), `dashboard`, `dashboard:<session key>` to also select that session, or `about` (development)."),
                 HelpRow(key: "`AGENTBOARD_NO_HOTKEY=1`", value: "Start the app without registering the ⌃⌥⌘A hotkey, so a second copy does not claim it (development)."),
                 HelpRow(key: "`AGENTBOARD_HOOK_SKIP=1`", value: "The hook ignores every event while it is set; the retitle command runs with it so its own session never shows up."),
                 HelpRow(key: "`AGENTBOARD_CORE_DIR`, `AGENTBOARD_PYTHON3`", value: "For `install.sh`: where to install the CLI's core files, and which Python (3.11 or newer) to use."),
@@ -614,7 +615,7 @@ enum HelpContent {
             .keyValue([
                 HelpRow(key: "Data directory", value: "`~/Library/Application Support/AgentBoard` (or `$AGENTBOARD_HOME`; `agentboard paths` shows it): `agentboard.db` (sessions, events, triage, links, updates) with its transient `agentboard.db-wal` and `agentboard.db-shm`, `agentboard.log` and `agentboard.log.1`, `hook-errors.log`, `install-manifest.json` (what `install-hooks` created or backed up, so uninstalling can undo exactly that), the optional `config.json` (also written when you pair a Mac), the `inbox/` folder, the `usage/` folder (plan-usage files, one per source) and the `reparse-locks/` folder (one small marker per session, so the end-of-turn hooks start at most one transcript re-read every few seconds)."),
                 HelpRow(key: "Installed CLI", value: "`~/.local/share/agentboard/core` (a copy of the core files; the hooks run it)."),
-                HelpRow(key: "Hooks", value: "Entries in `~/.claude/settings.json` (or, on a claude-skills layered setup, `~/.claude/settings.d/60-agentboard.json`) and `~/.codex/hooks.json`, backed up before every change."),
+                HelpRow(key: "Hooks", value: "Entries in `~/.claude/settings.json` (or, when that file is built from `~/.claude/settings.base.json` plus `settings.d/`, `~/.claude/settings.d/60-agentboard.json`) and `~/.codex/hooks.json`, backed up before every change."),
                 HelpRow(key: "App settings", value: "The macOS defaults domain `io.github.agentboard`."),
             ]),
             .paragraph("For a permission denial AgentBoard keeps the tool name, the MCP server and the reason Claude Code gives (its own wording, usually a category label, which can mention what was blocked). It never stores the tool's input."),

@@ -19,6 +19,7 @@ struct LaunchOptionsTests {
     @Test func theWindowsByName() {
         #expect(window("settings") == .settings(nil))
         #expect(window("dashboard") == .dashboard(nil))
+        #expect(window("about") == .about)
     }
 
     @Test(arguments: SettingsTab.allCases)
@@ -33,7 +34,7 @@ struct LaunchOptionsTests {
     }
 
     @Test(arguments: ["", "settings:", "settings:nope", "settings:Machines", "Settings", "dashboard:",
-                      "dashboards", "help"])
+                      "dashboards", "help", "about:", "about:x"])
     func anythingElseOpensNothing(_ value: String) {
         #expect(window(value) == nil)
     }

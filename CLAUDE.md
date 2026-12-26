@@ -148,5 +148,7 @@ pass text it receives to a shell.
 - New code files start with the two SPDX lines from `.copyright.toml` (after any shebang; its year stays 2026, the first year, in every file, NOTICE and the bundle string); `test_copyright_headers` enforces it. A new image or `.jsonl` needs `copyright-audit.py apply` to list it in `REUSE.toml`, or the test and CI's `reuse lint` fail.
 - Snapshot JSON: adding fields is safe (the Swift model decodes leniently and defaults missing
   ones). Removing or renaming a field breaks the app.
+- The version is `__version__` in `core/agentboard/__init__.py`, nowhere else (`build-app.sh` copies it
+  to Info.plist). A release bumps it and adds a `CHANGELOG.md` entry; `test_about` checks both.
 - Docs: README.md is the user overview, the reference is docs/REFERENCE.md and testing is
   docs/DEVELOPMENT.md. Each task appends a `LOG.md` entry in its PR (format at the top of LOG.md).

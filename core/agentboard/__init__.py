@@ -17,4 +17,6 @@ if sys.version_info < (3, 11):
         "interpreter, e.g. python3.12."
     )
 
-__version__ = "0.1.0"
+# The project's one version number: the CLI's --version reads it, and
+# build-app.sh reads this line for the app's Info.plist. Digits and dots only.
+__version__ = "1.0.0"
