@@ -39,6 +39,24 @@ none of them ever read or write the real `~/Library/Application Support/AgentBoa
 scripts as a subprocess also put a `python3` stub on `PATH` that execs the suite's own
 interpreter, so the shim's `#!/usr/bin/env python3` can't drift to a different one.
 
+A run leaves no `agentboard-test-*` folder in `$TMPDIR`. `AgentBoardTestCase` gives each test a
+folder named `agentboard-test-<pid>-<random>` and deletes it last; a delete that fails fails the
+test.
+
+- **No detached children.** The hook starts children that outlive it (`hook._spawn_detached`), and
+  one started by a test would recreate the test's `AGENTBOARD_HOME` after the delete. So
+  `AgentBoardTestCase` replaces that function: the argv goes to `self.detached_spawns` and nothing
+  starts, unless the test mocks `subprocess.Popen` itself. The replacement doesn't reach a hook run
+  as a subprocess: give such a test a payload that starts no child (no `Stop`/`SessionEnd` with a
+  `transcript_path`, no daemon-origin Codex `SessionStart`/`UserPromptSubmit`).
+- **The at-exit report.** When the run ends, a folder that exists again after its delete is printed
+  as `agentboard-test folder came back: <path> (<test id>)`, removed, and the run exits 1 even if
+  every test passed: that test left something running.
+- **The sweep.** The first test of a run removes what interrupted runs left
+  (`core/tests/tmp_sweep.py`): `agentboard-test-*` folders whose process is gone, any older than a
+  day, and those without a pid in their name (the old naming) after an hour. Another run in
+  progress keeps its folders.
+
 `core/tests/test_copyright_headers.py` checks that every tracked `.py`, `.sh` and `.swift` file,
 and every script with a `#!` line, carries the `SPDX-FileCopyrightText` and
 `SPDX-License-Identifier` lines named in `.copyright.toml` within its first 30 lines, and that
@@ -78,6 +96,12 @@ is on disk:
 A run that passes but executes no Swift Testing test counts as a failure, so a missing framework
 (or a `--filter` that matches nothing) can't pass silently; only `-- --list-tests` (or `-l`)
 skips that check. The full output always goes to `app/build/swift-test.log` (gitignored).
+
+SwiftPM's build directory `app/.build`, shared by `scripts/swift-test.sh` and
+`scripts/build-app.sh`, grows to about 800 MB and nothing removes it on its own. To reclaim the
+space run either script with `--clean` (the same as `rm -rf app/.build`): it removes the directory
+and exits without building or testing, and the next build is a full one. The logs and the app in
+`app/build/` stay. `--clean` can't be combined with the build or test options.
 
 Without the script, on a Command Line Tools-only machine, the equivalent is:
 

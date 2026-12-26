@@ -226,8 +226,10 @@ If the check itself can't run (a timeout, no compiler, any other error), a `note
 the reason and the default SDK is used. `AGENTBOARD_SDKROOT=default` skips the check,
 `AGENTBOARD_SDKROOT=<sdk dir>` builds with that SDK, and an `SDKROOT` already set in the
 environment is used as is. The app's deployment target stays macOS 14 whichever SDK builds it.
-If SwiftPM ever reports module-cache mismatches after the SDK changed, `rm -rf app/.build`
-clears them. `scripts/swift-test.sh` applies the same check to the app's tests (see
+If SwiftPM ever reports module-cache mismatches after the SDK changed,
+`scripts/build-app.sh --clean` (the same as `rm -rf app/.build`) clears them. It removes that
+directory, about 800 MB, and exits without building; the next build is a full one.
+`scripts/swift-test.sh` applies the same check to the app's tests (see
 [Testing](DEVELOPMENT.md#testing)).
 
 The app reads these environment variables at launch, for development only:

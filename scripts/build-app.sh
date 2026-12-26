@@ -17,6 +17,8 @@ BUNDLE_ID="io.github.agentboard"
 export PYTHONDONTWRITEBYTECODE=1
 
 NO_INSTALL=0
+CLEAN=0
+PREFIX_SET=0
 # Quiet by default: step lines and tool output go to $BUILD_LOG only, and
 # the terminal gets the SDK note (if any) plus one summary line, or the
 # failing lines plus the log path. --verbose / AGENTBOARD_VERBOSE=1 shows
@@ -37,22 +39,45 @@ while [[ $# -gt 0 ]]; do
       VERBOSE=1
       shift
       ;;
+    --clean)
+      CLEAN=1
+      shift
+      ;;
     --prefix)
       if [[ $# -lt 2 ]]; then
         echo "error: --prefix requires a directory argument" >&2
         exit 1
       fi
       PREFIX="$2"
+      PREFIX_SET=1
       shift 2
       ;;
     *)
       echo "Unknown argument: $1" >&2
       echo "Usage: $0 [--no-install] [--prefix DIR] [--verbose]" >&2
+      echo "       $0 --clean   (remove app/.build and exit; the next build is a full one)" >&2
       exit 1
       ;;
   esac
 done
 INSTALL_DIR="$PREFIX"
+
+# --clean removes SwiftPM's build directory, which swift-test.sh shares, and
+# builds nothing. Alone only: with a build option it could be taken for "a
+# clean build".
+if [[ "$CLEAN" -eq 1 ]]; then
+  if [[ "$NO_INSTALL" -eq 1 || "$PREFIX_SET" -eq 1 ]]; then
+    echo "error: --clean only removes app/.build; run it without --no-install/--prefix" >&2
+    exit 1
+  fi
+  if [[ -e "$APP_DIR/.build" || -L "$APP_DIR/.build" ]]; then
+    rm -rf -- "$APP_DIR/.build"
+    echo "removed app/.build"
+  else
+    echo "app/.build: nothing to remove"
+  fi
+  exit 0
+fi
 
 # Identical to install.sh's _bundle_identifier_matches -- see its
 # comment. Duplicated rather than shared so this script keeps working
