@@ -1535,14 +1535,16 @@ new enough Python, and stops before the build when it can't: a wrong version in 
 would go unnoticed. Installs come from a checkout, so many builds share a version; an
 `AgentBoardCommit` key says which commit one came from. It is left out unless the folder is itself the
 top of a checkout, since a source zip unpacked inside another repo would otherwise name that repo's
-commit.
+commit. It ends in `-dirty` for a modified tracked file, and for a new one under `app/Sources` or
+`core`, because the build ships those before they are ever added to git.
 
 The gear menu opens **About AgentBoard**: version and commit, author, copyright, licence, repository
 and issues. It is a window of its own, not the standard macOS About panel, which leads with the app
-icon AgentBoard does not have. `agentboard --version` prints the same facts, and `test_about` keeps
-the window, the CLI, the bundle, the README, NOTICE and `.copyright.toml` in step. The window opens
-with the focus on its button: with keyboard navigation on, SwiftUI otherwise draws a focus ring
-around the licence link, and `defaultFocus` did not move it.
+icon AgentBoard does not have. `agentboard --version` prints the version, author, copyright and
+licence, and `test_about` keeps the window, the CLI, the bundle, the README, NOTICE and
+`.copyright.toml` in step. The window opens with the focus on its button: with keyboard navigation
+on, SwiftUI otherwise draws a focus ring around the licence link, and `defaultFocus` did not move
+it.
 
 The repo gained the files an outside user looks for: a changelog for users (this log is for
 developers), a short contributing guide (contributions come in under Apache-2.0, with no separate

@@ -3626,10 +3626,10 @@ class BuildAppVersionTests(unittest.TestCase):
         self.co = self.tc.make_checkout()
         self.init = self.co / "core" / "agentboard" / "__init__.py"
 
-    def _build(self, co=None):
+    def _build(self, co=None, **extra_env):
         """Builds and returns the bundle's Info.plist."""
         co = co or self.co
-        r = self.tc.run_script(co, "build-app.sh", "--no-install", merge=True)
+        r = self.tc.run_script(co, "build-app.sh", "--no-install", merge=True, **extra_env)
         self.assertEqual(r.returncode, 0, r.stdout)
         with open(co / "app" / "build" / "AgentBoard.app" / "Contents" / "Info.plist", "rb") as f:
             return plistlib.load(f)
@@ -3653,7 +3653,8 @@ class BuildAppVersionTests(unittest.TestCase):
                          ("7.8.9", "7.8.9"))
 
     def test_an_unreadable_version_stops_before_the_build(self):
-        for text in ("", "__version__ = make_version()\n", '__version__ = "1.0-beta"\n'):
+        for text in ("", "__version__ = make_version()\n", '__version__ = "1.0-beta"\n',
+                     '__version__ = "1.0"\n', '__version__ = "1.2.3.4"\n'):
             with self.subTest(text=text):
                 self.init.write_text(text)
                 r = self.tc.run_script(self.co, "build-app.sh", "--no-install", merge=True)
@@ -3678,11 +3679,33 @@ class BuildAppVersionTests(unittest.TestCase):
         (self.co / "LICENSE").write_text("changed\n")
         self.assertEqual(self._build()["AgentBoardCommit"], f"{commit}-dirty")
 
+    def test_an_untracked_file_the_build_ships_makes_it_dirty(self):
+        (self.co / ".gitignore").write_text("*.pyc\n")
+        commit = self._commit_all(self.co)
+        (self.co / "core" / "agentboard" / "ignored.pyc").write_text("x\n")
+        self.assertEqual(self._build()["AgentBoardCommit"], commit)
+        for rel in ("core/agentboard/new.py", "app/Sources/AgentBoard/New.swift"):
+            with self.subTest(rel=rel):
+                path = self.co / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x\n")
+                self.assertEqual(self._build()["AgentBoardCommit"], f"{commit}-dirty")
+                path.unlink()
+
     def test_a_checkout_reached_through_a_symlink_names_its_commit(self):
         commit = self._commit_all(self.co)
         link = self.tc.tmp / "link"
         link.symlink_to(self.co)
         self.assertEqual(self._build(link)["AgentBoardCommit"], commit)
+
+    def test_git_dir_in_the_environment_does_not_change_the_commit(self):
+        commit = self._commit_all(self.co)
+        other = self.tc.tmp / "other"
+        other.mkdir()
+        (other / "file").write_text("x\n")
+        self.assertNotEqual(self._commit_all(other), commit)
+        info = self._build(GIT_DIR=str(other / ".git"))
+        self.assertEqual(info["AgentBoardCommit"], commit)
 
     def test_no_commit_without_git_metadata(self):
         self.assertNotIn("AgentBoardCommit", self._build())

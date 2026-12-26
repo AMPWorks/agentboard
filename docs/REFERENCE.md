@@ -231,9 +231,10 @@ runs. The script removes its temp files and waits for another build in the same 
 The app's version is `__version__` in `core/agentboard/__init__.py`, the only place it is written:
 the script puts it in `CFBundleShortVersionString` and `CFBundleVersion`, and stops before the build
 if that line is not a plain `"N.N.N"`. Since an install comes from a checkout, the version alone does
-not say which code it has, so the `AgentBoardCommit` key holds the short commit, with `-dirty` when a
-tracked file was modified. The key is left out when the folder is not itself the top of a git
-checkout, such as an unpacked source zip.
+not say which code it has, so the `AgentBoardCommit` key holds the short commit, with `-dirty` when the
+build may hold code that commit does not: a tracked file was modified, or `app/Sources` or `core` has
+a new file that git neither tracks nor ignores. New files elsewhere do not count. The key is left out
+when the folder is not itself the top of a git checkout, such as an unpacked source zip.
 
 Before building, it checks that the default macOS SDK can expand SwiftUI's `@State` and
 `@AppStorage` with this toolchain, by typechecking a five-line SwiftUI view. Newer SDKs declare
@@ -1447,7 +1448,7 @@ in the app has a tooltip saying what it does.
 **About AgentBoard** shows the version with the commit it was built from (`Version 1.0.0 (abc1234)`;
 see [Building the app](#building-the-app)), the author, the copyright and the licence, with links to
 the licence, the repository and its issues. A bare binary run from `app/.build` says `Development build`.
-`agentboard --version` prints the same facts.
+`agentboard --version` prints the version (without the commit), author, copyright and licence.
 
 The guide mirrors this reference (`app/Sources/AgentBoard/Help/HelpContent.swift`); tests check that
 every `config.json` key, Settings key and CLI subcommand and option appears in it.

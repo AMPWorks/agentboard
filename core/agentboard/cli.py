@@ -4110,7 +4110,7 @@ def _non_negative_int(value):
     return number
 
 
-# `agentboard --version`: the same facts as the app's About window
+# `agentboard --version`: the author, copyright and licence as in the app's About window
 # (AboutInfo.swift); core/tests/test_about.py keeps the two in step.
 VERSION_TEXT = f"""\
 AgentBoard {__version__}

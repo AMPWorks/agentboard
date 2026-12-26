@@ -10,7 +10,8 @@ Claude Code and Codex CLI session on your Mac.
 
 **What it does**
 
-- The menu bar icon turns red when a session needs you, and counts the sessions that do.
+- The menu bar icon turns red when a session needs you. It counts the sessions that need you or were
+  interrupted and, in a dimmer number, those in Review.
 - The popover and the dashboard list every session as needs you, interrupted, review, running,
   unconcluded, snoozed or done. A click jumps to the session's iTerm2 or Terminal tab.
 - Search, notifications and a sound per event, plan usage, model and context size.
