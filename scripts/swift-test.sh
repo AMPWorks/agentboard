@@ -16,6 +16,7 @@ TEST_LOG="$LOG_DIR/swift-test.log"
 usage() {
   cat <<USAGE
 Usage: $0 [--verbose] [-- <extra swift test args>]
+       $0 --clean
 
 Runs \`swift test\` in app/. Adds -Xswiftc -F/-Xlinker -rpath for the
 Command Line Tools' Testing.framework and -plugin-path for their
@@ -24,6 +25,8 @@ TestingMacros plugin, each only when this toolchain has them where plain
 when the default one can't expand SwiftUI macros with this toolchain.
 
   -v, --verbose   stream the full output (also: AGENTBOARD_VERBOSE=1)
+  --clean         remove app/.build (shared with build-app.sh) and exit without
+                  running tests; the next build is a full one
   -h, --help      show this help
   -- ARGS         passed to swift test as-is (e.g. -- --filter HelpTests)
 
@@ -49,11 +52,16 @@ case "${AGENTBOARD_VERBOSE:-}" in
   ''|0) ;;
   *) VERBOSE=1 ;;
 esac
+CLEAN=0
 extra=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -v|--verbose)
       VERBOSE=1
+      shift
+      ;;
+    --clean)
+      CLEAN=1
       shift
       ;;
     -h|--help)
@@ -72,6 +80,21 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
 done
+
+# Identical in effect to build-app.sh's --clean -- see its comment.
+if [[ "$CLEAN" -eq 1 ]]; then
+  if [[ "${#extra[@]}" -gt 0 ]]; then
+    echo "error: --clean only removes app/.build; run it without -- ARGS" >&2
+    exit 1
+  fi
+  if [[ -e "$APP_DIR/.build" || -L "$APP_DIR/.build" ]]; then
+    rm -rf -- "$APP_DIR/.build"
+    echo "removed app/.build"
+  else
+    echo "app/.build: nothing to remove"
+  fi
+  exit 0
+fi
 
 # Prints, sorted, the names of the files in ~/Library/Preferences that an
 # app test run must never create: the UserDefaults suites tests once made

@@ -3499,6 +3499,78 @@ class BuildAppQuietTests(unittest.TestCase):
         self.assertTrue((prefix / "AgentBoard.app" / "Contents" / "Info.plist").is_file())
 
 
+@unittest.skipUnless(sys.platform == "darwin", "build-app.sh/swift-test.sh are macOS-only")
+class CleanOptionTests(unittest.TestCase):
+    """--clean on build-app.sh and swift-test.sh removes app/.build and exits
+    without building. Runs on a temp checkout, never the real app/.build."""
+
+    SCRIPTS = ("build-app.sh", "swift-test.sh")
+
+    def setUp(self):
+        self.tc = _FakeToolchain(_tmpdir(self, "agentboard-clean-"), working=("MacOSX27.0.sdk",))
+        self.co = self.tc.make_checkout()
+        self.build = self.co / "app" / ".build"
+
+    def _fill(self):
+        (self.build / "release").mkdir(parents=True, exist_ok=True)
+        (self.build / "release" / "AgentBoard").write_text("x")
+
+    def _assert_nothing_ran(self):
+        self.assertFalse((self.tc.state / "swift-argv").exists(), "swift must not run")
+        self.assertEqual(self.tc.probe_calls(), [])
+
+    def test_removes_only_the_build_directory_and_builds_nothing(self):
+        kept = self.co / "app" / "build" / "build-app.log"
+        kept.parent.mkdir()
+        kept.write_text("log")
+        for script in self.SCRIPTS:
+            for args in (("--clean",), ("--clean", "--verbose")):
+                with self.subTest(script=script, args=args):
+                    self._fill()
+                    r = self.tc.run_script(self.co, script, *args, merge=True)
+                    self.assertEqual((r.returncode, r.stdout), (0, "removed app/.build\n"))
+                    self.assertFalse(self.build.exists())
+                    self.assertEqual(kept.read_text(), "log")
+                    self.assertTrue((self.co / "app" / "Fixtures" / "snapshot.json").is_file())
+                    self._assert_nothing_ran()
+
+    def test_nothing_to_remove_is_fine(self):
+        for script in self.SCRIPTS:
+            with self.subTest(script=script):
+                r = self.tc.run_script(self.co, script, "--clean", merge=True)
+                self.assertEqual((r.returncode, r.stdout), (0, "app/.build: nothing to remove\n"))
+
+    def test_a_symlinked_build_directory_keeps_its_target(self):
+        target = self.tc.tmp / "elsewhere"
+        target.mkdir()
+        (target / "file").write_text("x")
+        for script in self.SCRIPTS:
+            with self.subTest(script=script):
+                self.build.symlink_to(target)
+                r = self.tc.run_script(self.co, script, "--clean", merge=True)
+                self.assertEqual(r.returncode, 0, r.stdout)
+                self.assertFalse(self.build.is_symlink())
+                self.assertTrue((target / "file").exists())
+
+    def test_refuses_to_combine_with_build_or_test_options(self):
+        self._fill()
+        for script, args in (("build-app.sh", ("--clean", "--no-install")),
+                             ("build-app.sh", ("--prefix", str(self.tc.tmp / "apps"), "--clean")),
+                             ("swift-test.sh", ("--clean", "--", "--filter", "X"))):
+            with self.subTest(script=script, args=args):
+                r = self.tc.run_script(self.co, script, *args, merge=True)
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("error: --clean only removes app/.build", _one_line(r.stdout))
+                self.assertTrue((self.build / "release" / "AgentBoard").exists())
+                self._assert_nothing_ran()
+
+    def test_usage_names_it(self):
+        for script, arg in (("build-app.sh", "--bogus"), ("swift-test.sh", "--help")):
+            with self.subTest(script=script):
+                r = self.tc.run_script(self.co, script, arg, merge=True)
+                self.assertIn(f"{script} --clean", r.stdout)
+
+
 FAKE_BUILDER = Path(__file__).resolve().parent / "fixtures" / "fake-build-settings.py"
 
 

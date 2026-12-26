@@ -1441,3 +1441,24 @@ the app's minimum of macOS 14. The menu bar shows one number, not two: a small p
 that a `MenuBarExtra` label draws only its first `Text`, so the dimmer Review count that
 `MenuBarLabel` builds never appears next to an urgent one. The README describes what is on screen;
 fixing the label is left as separate work. Settings and Features were cut to what a new user needs.
+
+## 2026-12-26 00:14:40 UTC — Test runs clean up after themselves
+
+Core test runs left `agentboard-test-*` folders in `$TMPDIR`. The delete in `tearDown` worked; the
+folder came back. Five hook tests simulated a daemon-origin Codex session without mocking `Popen`,
+so the hook started a real detached `map-codex` child, which outlived the test and recreated
+`AGENTBOARD_HOME` when it opened the database. The hook's two detached spawns now go through
+`hook._spawn_detached`, and `AgentBoardTestCase` replaces it for every test. The replacement
+records instead of failing the test, because the hook swallows any exception from a spawn, and it
+passes through when the test mocks `Popen` itself, which keeps the existing spawn tests unchanged.
+
+A folder that comes back is reported at exit, not in `tearDown`, since a child takes longer to
+start than the delete takes. Python ignores exceptions and `sys.exit()` in an atexit callback when
+it sets the exit status, so the handler ends with `os._exit(1)` to fail the run. Folders left by an
+interrupted run are swept by the next one. Their name carries the pid of the run that made them,
+because several runs can share one `$TMPDIR` and an age rule short enough to be useful would delete
+the folders of a run in progress.
+
+`build-app.sh` and `swift-test.sh` gained `--clean`, which removes SwiftPM's `app/.build` and
+exits. It builds nothing and refuses to be combined with build or test options: its purpose is
+reclaiming the space, and a "clean, then build" reading would fill it again.

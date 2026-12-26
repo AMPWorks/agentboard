@@ -55,7 +55,9 @@ subprocess must pass an env whose `HOME` (and normally `AGENTBOARD_HOME`) is a t
 `python3` stub on PATH that execs `sys.executable` (see `_python3_stub_env` in
 `test_install_script.py` and `test_cli.py`); the shim's `#!/usr/bin/env python3` otherwise
 resolves to whatever the machine's PATH has first. Nothing in the suite may touch
-`~/Library/Application Support/AgentBoard`, `~/.claude`, or `~/.codex`.
+`~/Library/Application Support/AgentBoard`, `~/.claude`, or `~/.codex`. No test may start a real
+detached child (`AgentBoardTestCase` records `hook._spawn_detached` calls in `self.detached_spawns`):
+it would recreate the test's folder after its delete, which fails the run at exit.
 
 The shell-script tests extract bash functions by name with `sed -n '/^name() {/,/^}/p'`, so keep
 that exact definition shape (`name() {` on its own line, closing `}` in column 0) in the scripts.

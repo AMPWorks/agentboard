@@ -748,6 +748,22 @@ def _mark_reparse_spawned(tool, session_id) -> None:
     path.touch()
 
 
+def _spawn_detached(argv) -> None:
+    """Start argv in its own session with stdio dropped, never waited on.
+
+    The only place the hook starts a child that outlives it: the tests
+    replace this one function (tests/helpers.py), so no test leaves a real
+    child running behind it.
+    """
+    subprocess.Popen(
+        argv,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+
+
 def spawn_todos_reparse(tool, session_id, transcript_path) -> None:
     """Fire-and-forget single-session re-parse right after Stop/SessionEnd.
 
@@ -762,17 +778,11 @@ def spawn_todos_reparse(tool, session_id, transcript_path) -> None:
         _diag("debug", "spawn", what="backfill", session=f"{tool}:{session_id}", outcome="guarded")
         return
     try:
-        subprocess.Popen(
-            [
-                str(_bin_path()), "backfill",
-                "--session", f"{tool}:{session_id}",
-                "--transcript", str(transcript_path),
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        _spawn_detached([
+            str(_bin_path()), "backfill",
+            "--session", f"{tool}:{session_id}",
+            "--transcript", str(transcript_path),
+        ])
     except Exception as exc:
         _diag("warn", "spawn", what="backfill", session=f"{tool}:{session_id}",
               outcome="error", exc=type(exc).__name__, msg=str(exc))
@@ -792,18 +802,12 @@ def spawn_codex_map(session_id, cwd, at) -> None:
     if not cwd:
         return
     try:
-        subprocess.Popen(
-            [
-                str(_bin_path()), "map-codex",
-                "--session", session_id,
-                "--cwd", cwd,
-                "--at", at,
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        _spawn_detached([
+            str(_bin_path()), "map-codex",
+            "--session", session_id,
+            "--cwd", cwd,
+            "--at", at,
+        ])
     except Exception as exc:
         _diag("warn", "spawn", what="map-codex", session=f"codex:{session_id}",
               outcome="error", exc=type(exc).__name__, msg=str(exc))
