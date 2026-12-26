@@ -121,13 +121,12 @@ NAME="AgentBoardCapture$$"
 while grep -qx "$NAME" <<<"$DOMAINS_BEFORE"; do NAME="AgentBoardCapture$$-$RANDOM"; done
 mkdir -p "$WORK_DIR/bin"
 APP="$WORK_DIR/bin/$NAME"
-cp "$BINARY" "$APP"
-DATA_HOME="$(mktemp -d "${TMPDIR:-/tmp}/agentboard-capture.XXXXXX")"
 APP_PID=""
+DATA_HOME=""
 # open_popover runs in a command substitution, so the backdrop tool's pid
 # travels through this file rather than a variable.
 BACKDROP_PID_FILE="$WORK_DIR/backdrop.pid"
-rm -f "$BACKDROP_PID_FILE"
+rm -f "$BACKDROP_PID_FILE"  # before the trap: cleanup would kill the pid in a stale one
 
 stop_backdrop() {
   local pid=""
@@ -162,6 +161,9 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
+
+cp "$BINARY" "$APP"
+DATA_HOME="$(mktemp -d "${TMPDIR:-/tmp}/agentboard-capture.XXXXXX")"
 
 # Prints the app's menu bar icon as "x, y, w, h", or nothing yet. Before
 # macOS 27 the status item is the app's own menu bar 2; from 27 the system's

@@ -39,13 +39,14 @@ scripts/capture-popover.sh                                      # popover screen
 
 Use the wrappers, not bare `swift build`/`swift test`: with only the Command Line Tools, plain
 `swift test` runs zero tests, and some releases need the Testing plugin path or an older SDK.
-Both are quiet (logs in `app/build/`; `--verbose`/`AGENTBOARD_VERBOSE=1` for everything);
+Both are quiet (a failed run's log in `app/build/`; `--verbose`/`AGENTBOARD_VERBOSE=1` for everything);
 `AGENTBOARD_SDKROOT=default|<sdk dir>` skips or forces the SDK fallback. Details:
 docs/DEVELOPMENT.md#testing, docs/REFERENCE.md#building-the-app. The app tests live in
 `app/Tests/AgentBoardTests` and use Swift Testing, not XCTest.
 
 There is no linter configured. `scripts/install.sh` runs the full install (core copy, app build,
-hooks, backfill) and relaunches the app; `--no-app` skips the Swift build.
+hooks, backfill), relaunches the app and clears `app/.build`; `--no-app` skips the Swift build.
+A task that ends without an install ends with `scripts/swift-test.sh --clean`.
 
 ## Test isolation rules
 
@@ -133,7 +134,7 @@ pass text it receives to a shell.
   top. App-side logging uses `OSLog` (subsystem `io.github.agentboard`) with `privacy: .public`.
 - `install.sh`, `uninstall.sh`, `build-app.sh` and `swift-test.sh` deliberately duplicate their
   helper functions (`normalize_path`, `safe_remove_in_store`, `find_python3`, ...; the SDK
-  helpers only in the last two, kept identical by a test) so each works standalone. Change every
+  and run helpers only in the last two, kept identical by a test) so each works standalone. Change every
   copy together; the tests extract them by name from each script.
 - A new `config.json` key goes in `core/agentboard/config_keys.py`, docs/REFERENCE.md's
   "Configuration (config.json)" table and `app/Sources/AgentBoard/Help/HelpContent.swift`; a new

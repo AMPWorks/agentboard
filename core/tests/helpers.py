@@ -37,8 +37,8 @@ def _sweep_once() -> None:
         tmp_sweep.sweep_stale(Path(tempfile.gettempdir()))
 
 
-def _make_test_dir(test_id: str) -> Path:
-    path = Path(tempfile.mkdtemp(prefix=f"{tmp_sweep.PREFIX}{os.getpid()}-"))
+def _make_test_dir(test_id: str, label: str = "") -> Path:
+    path = Path(tempfile.mkdtemp(prefix=f"{tmp_sweep.PREFIX}{os.getpid()}-{label}"))
     _live_dirs[path] = test_id
     return path
 

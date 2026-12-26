@@ -143,6 +143,7 @@ and again when `install.sh` warns that an upgrade changed them.
 | `--no-app` | Skip building and installing the app. |
 | `--no-hooks` | Skip installing hooks. |
 | `--enable-codex-hooks` | Turn on Codex hooks in `~/.codex/config.toml` (backed up first). |
+| `--keep-build-cache` | Keep the checkout's `app/.build` (about 800 MB), which is otherwise removed once the app is installed. |
 
 Details: [Install / uninstall](docs/REFERENCE.md#install--uninstall).
 

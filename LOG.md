@@ -1495,3 +1495,33 @@ REFERENCE and the in-app Help still had the errors the README review had found, 
 nobody had listed: it too gave a list of states as the order in which the rules are checked. The
 rules do not reduce to one order of states (Done, Running, Review and Unconcluded each come up more
 than once), so both now follow `compute_state` rule by rule.
+
+## 2026-12-26 03:56:09 UTC — Swift builds and app test runs leave no files behind
+
+A private `TMPDIR` per run looked like the whole fix for what `swift-test.sh` and `build-app.sh`
+left behind, but it covers only SwiftPM's own folders and lock files. The compiler writes macro
+expansions, thousands of files per full build, to the per-user temp folder whatever `TMPDIR` says,
+and SwiftPM starts the link step without `TMPDIR`, so that step's folder lands there too. The
+macro files carry the module name and are deleted by it. The link folder has no owner in its name:
+it goes only when it is new since the run started, empty, and no Swift build is running. The price
+is an empty folder left now and then beside another project's build, which is better than
+breaking that build. An idle Xcode keeps a build service and a type checker running, so those two
+don't count as a build.
+
+The private `TMPDIR` had a side effect: SwiftPM's lock on `app/.build` is a file in `$TMPDIR`, so
+two runs no longer saw each other. The scripts now take a `flock` on the `app/` directory itself.
+That leaves no lock file to clean up, the kernel drops it when a run dies, and `swift` inherits it,
+so a build that outlives its killed script still counts. It also covers the log and the built app.
+The private folder carries a lock of the same kind, because the one on `app/` says nothing about a
+killed script's build in another worktree, whose folder the next run here would otherwise delete.
+
+Interrupting a build needed more than a trap. SwiftPM was believed to cancel its compilers on
+SIGINT; measured, it exits on SIGINT and SIGTERM alike and leaves them running, each in a process
+group of its own, writing new files after the cleanup. The scripts therefore run `swift` outside
+the terminal's process group, freeze its process tree when a signal arrives, and end all of it.
+Interrupted app tests left folders of their own as well, because Foundation's temp folder ignores
+`TMPDIR`; the tests now use `TestTemp.directory`.
+
+Logs stay only after a failure or an interrupt. `app/.build` still outlives a run, since each
+build without it is a full one, but it is only useful while someone is working: `install.sh`
+removes it after a successful app install, with `--keep-build-cache` to opt out.

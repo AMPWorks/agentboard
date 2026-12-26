@@ -61,10 +61,12 @@ NO_APP=0
 DRY_RUN=0
 PREFIX=""
 ENABLE_CODEX_HOOKS=0
+KEEP_BUILD_CACHE=0
 
 usage() {
   cat <<EOF
 Usage: $0 [--no-hooks] [--no-app] [--dry-run] [--prefix DIR] [--enable-codex-hooks]
+       [--keep-build-cache]
 
   --no-hooks            skip installing Claude Code / Codex hooks
   --no-app              skip building and installing the menu bar app
@@ -73,6 +75,8 @@ Usage: $0 [--no-hooks] [--no-app] [--dry-run] [--prefix DIR] [--enable-codex-hoo
   --enable-codex-hooks  opt in: set [features]\\nhooks = true in ~/.codex/config.toml,
                         needed for Codex older than 0.124, or when hooks = false is
                         set (backs up the file first; see docs/REFERENCE.md for what this does)
+  --keep-build-cache    keep app/.build; otherwise a successful app install ends by
+                        removing it, and the next build is a full one
 
 Env vars:
   AGENTBOARD_HOME       data dir (default: ~/Library/Application Support/AgentBoard)
@@ -511,6 +515,7 @@ while [[ $# -gt 0 ]]; do
     --no-app) NO_APP=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --enable-codex-hooks) ENABLE_CODEX_HOOKS=1; shift ;;
+    --keep-build-cache) KEEP_BUILD_CACHE=1; shift ;;
     --prefix)
       if [[ $# -lt 2 ]]; then
         echo "error: --prefix requires a directory argument" >&2
@@ -593,7 +598,8 @@ if [[ "$NO_APP" -eq 0 ]] && { [[ "$HAVE_SWIFT" -eq 0 ]] || [[ "$HAVE_CLT" -eq 0 
   NO_APP_FORCED=1
 fi
 if [[ "$NO_APP" -eq 0 ]]; then
-  echo "    swift: $(swift --version 2>&1 | head -1)"
+  # Not `swift --version`: the driver leaves a folder in $TMPDIR each time.
+  echo "    swift: $(xcrun swift-frontend --version 2>&1 | head -1)"
 fi
 
 # -- 2. Install a stable, pinned core/ copy at $INSTALLED_CORE_DIR -----------
@@ -623,6 +629,7 @@ BUILD_APP_SH="$ROOT_DIR/scripts/build-app.sh"
 APP_INSTALL_DIR="$(normalize_path "${PREFIX:-$HOME/Applications}")"
 TARGET_BUNDLE="$APP_INSTALL_DIR/AgentBoard.app"
 APP_INSTALL_RC=0
+APP_INSTALLED=0
 
 if [[ "$NO_APP" -eq 1 ]]; then
   if [[ "$NO_APP_FORCED" -eq 1 ]]; then
@@ -639,6 +646,8 @@ else
     APP_REFUSAL="$(_app_bundle_refusal_reason "$TARGET_BUNDLE")"
     if [[ -n "$APP_REFUSAL" ]]; then
       echo "  ($APP_REFUSAL -- a real run would refuse to touch it)"
+    elif [[ "$KEEP_BUILD_CACHE" -eq 0 ]]; then
+      echo "would clear the build cache at the end: $BUILD_APP_SH --clean"
     fi
   else
     echo "==> building the app"
@@ -658,6 +667,7 @@ else
       rm -rf "$TARGET_BUNDLE"
       cp -R "$APP_DIR/build/AgentBoard.app" "$TARGET_BUNDLE"
       echo "==> installed $TARGET_BUNDLE"
+      APP_INSTALLED=1
     fi
   fi
 fi
@@ -762,6 +772,20 @@ if [[ "$NO_APP" -eq 0 && "$DRY_RUN" -eq 0 && "$APP_INSTALL_RC" -eq 0 ]]; then
   if [[ -d "$TARGET_BUNDLE" ]]; then
     echo "==> launching AgentBoard (enable launch-at-login from its Settings if you want)"
     open "$TARGET_BUNDLE" 2>/dev/null || true
+  fi
+fi
+
+# -- 7. Clear the build cache ---------------------------------------------------
+#
+# app/.build is large and only speeds up the next build, so it goes once
+# everything above has worked. Never waits for, or takes the cache from,
+# another build in this checkout, and never fails the install.
+
+if [[ "$APP_INSTALLED" -eq 1 && "$INSTALL_HOOKS_RC" -eq 0 && "$KEEP_BUILD_CACHE" -eq 0 ]]; then
+  if CLEAN_OUT="$("$BUILD_APP_SH" --clean --no-wait 2>&1)"; then
+    echo "==> cleared the build cache (--keep-build-cache keeps it)"
+  else
+    echo "note: build cache not cleared: $CLEAN_OUT" >&2
   fi
 fi
 
