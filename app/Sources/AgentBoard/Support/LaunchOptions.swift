@@ -12,6 +12,7 @@ struct LaunchOptions: Equatable, Sendable {
         case settings(SettingsTab?)
         /// The dashboard, with a session (by its snapshot key) selected or not.
         case dashboard(String?)
+        case about
     }
 
     static let openAtLaunchVariable = "AGENTBOARD_OPEN_AT_LAUNCH"
@@ -28,8 +29,8 @@ struct LaunchOptions: Equatable, Sendable {
         registersHotKey = environment[Self.noHotKeyVariable] != "1"
     }
 
-    /// `settings`, `settings:<SettingsTab rawValue>`, `dashboard` or
-    /// `dashboard:<session key>`; anything else is nil. Only the first colon
+    /// `settings`, `settings:<SettingsTab rawValue>`, `dashboard`,
+    /// `dashboard:<session key>` or `about`; anything else is nil. Only the first colon
     /// separates: session keys contain colons themselves.
     static func window(_ value: String) -> Window? {
         let parts = value.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
@@ -40,6 +41,8 @@ struct LaunchOptions: Equatable, Sendable {
         case "settings":
             guard let argument else { return .settings(nil) }
             return SettingsTab(rawValue: argument).map { .settings($0) }
+        case "about":
+            return argument == nil ? .about : nil
         default:
             return nil
         }

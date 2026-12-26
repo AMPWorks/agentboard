@@ -1525,3 +1525,30 @@ Interrupted app tests left folders of their own as well, because Foundation's te
 Logs stay only after a failure or an interrupt. `app/.build` still outlives a run, since each
 build without it is a full one, but it is only useful while someone is working: `install.sh`
 removes it after a successful app install, with `--keep-build-cache` to opt out.
+
+## 2026-12-26 07:34:55 UTC — Preparing 1.0.0: an About window and one version number
+
+The app claimed version 1.0 in a literal in `build-app.sh` while the CLI package said 0.1.0, and
+nothing showed either. `__version__` in `core/agentboard/__init__.py` is now the only place the
+version is written. The build script reads that line as text, because importing the package needs a
+new enough Python, and stops before the build when it can't: a wrong version in a finished bundle
+would go unnoticed. Installs come from a checkout, so many builds share a version; an
+`AgentBoardCommit` key says which commit one came from. It is left out unless the folder is itself the
+top of a checkout, since a source zip unpacked inside another repo would otherwise name that repo's
+commit. It ends in `-dirty` for a modified tracked file, and for a new one under `app/Sources` or
+`core`, because the build ships those before they are ever added to git.
+
+The gear menu opens **About AgentBoard**: version and commit, author, copyright, licence, repository
+and issues. It is a window of its own, not the standard macOS About panel, which leads with the app
+icon AgentBoard does not have. `agentboard --version` prints the version, author, copyright and
+licence, and `test_about` keeps the window, the CLI, the bundle, the README, NOTICE and
+`.copyright.toml` in step. The window opens with the focus on its button: with keyboard navigation
+on, SwiftUI otherwise draws a focus ring around the licence link, and `defaultFocus` did not move
+it.
+
+The repo gained the files an outside user looks for: a changelog for users (this log is for
+developers), a short contributing guide (contributions come in under Apache-2.0, with no separate
+agreement) and a security policy that points to GitHub's private reporting, since pairing hands
+another Mac ssh access. README and Help now describe the layered hook install by its files instead
+of by the name of a private repo. Releases are source only: a downloadable app would need a
+Developer ID and notarization to open without warnings.

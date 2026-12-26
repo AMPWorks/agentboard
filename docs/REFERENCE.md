@@ -228,6 +228,14 @@ lines and the full `swift build` output, and is kept only when the build fails o
 runs. The script removes its temp files and waits for another build in the same checkout (see
 [Testing](DEVELOPMENT.md#testing)).
 
+The app's version is `__version__` in `core/agentboard/__init__.py`, the only place it is written:
+the script puts it in `CFBundleShortVersionString` and `CFBundleVersion`, and stops before the build
+if that line is not a plain `"N.N.N"`. Since an install comes from a checkout, the version alone does
+not say which code it has, so the `AgentBoardCommit` key holds the short commit, with `-dirty` when the
+build may hold code that commit does not: a tracked file was modified, or `app/Sources` or `core` has
+a new file that git neither tracks nor ignores. New files elsewhere do not count. The key is left out
+when the folder is not itself the top of a git checkout, such as an unpacked source zip.
+
 Before building, it checks that the default macOS SDK can expand SwiftUI's `@State` and
 `@AppStorage` with this toolchain, by typechecking a five-line SwiftUI view. Newer SDKs declare
 those as macros from a SwiftUIMacros compiler plugin, and a Command Line Tools release can ship
@@ -260,7 +268,7 @@ The app reads these environment variables at launch, for development only:
 | --- | --- |
 | `AGENTBOARD_USE_FIXTURE=1` | Run on the bundled sample snapshot instead of the CLI. |
 | `AGENTBOARD_FIXTURE_PATH` | Run on this snapshot JSON file instead of the CLI. |
-| `AGENTBOARD_OPEN_AT_LAUNCH` | Open a window at launch: `settings`, `settings:<tab>` (`general`, `menuBar`, `notifications`, `machines` or `advanced`), `dashboard`, or `dashboard:<session key>` to also select that session (the `key` in `snapshot --json`). Any other value opens nothing. |
+| `AGENTBOARD_OPEN_AT_LAUNCH` | Open a window at launch: `settings`, `settings:<tab>` (`general`, `menuBar`, `notifications`, `machines` or `advanced`), `dashboard`, `dashboard:<session key>` to also select that session (the `key` in `snapshot --json`), or `about`. Any other value opens nothing. |
 | `AGENTBOARD_NO_HOTKEY=1` | Don't register the ⌃⌥⌘A hotkey, so a second copy can run beside the installed app. |
 
 ## Data
@@ -1434,8 +1442,13 @@ popover, Updates, search, the dashboard, PR links and integrations, every Settin
 `config.json` key, the CLI, troubleshooting, and data and privacy, with a search field that finds
 topics by their contents. The ? buttons next to each Settings section header (see [Settings window](#settings-window)) and next to the
 popover's Updates header and search field open the matching topic. The same gear menu opens
-**Settings…** and **Open Log** and holds **Quit AgentBoard**, and every control in the app has a
-tooltip saying what it does.
+**Settings…**, **About AgentBoard** and **Open Log** and holds **Quit AgentBoard**, and every control
+in the app has a tooltip saying what it does.
+
+**About AgentBoard** shows the version with the commit it was built from (`Version 1.0.0 (abc1234)`;
+see [Building the app](#building-the-app)), the author, the copyright and the licence, with links to
+the licence, the repository and its issues. A bare binary run from `app/.build` says `Development build`.
+`agentboard --version` prints the version (without the commit), author, copyright and licence.
 
 The guide mirrors this reference (`app/Sources/AgentBoard/Help/HelpContent.swift`); tests check that
 every `config.json` key, Settings key and CLI subcommand and option appears in it.
@@ -1910,6 +1923,7 @@ defaults (`io.github.agentboard`). Every key core reads is registered in
 The installed CLI is `~/.local/share/agentboard/core/bin/agentboard`, which is not on your `PATH`:
 
 ```
+agentboard --version                    (version, author, copyright and licence)
 agentboard hook --tool claude|codex
 agentboard snapshot [--json] [--all]
 agentboard paths [--json]

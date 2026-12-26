@@ -13,6 +13,8 @@ final class WindowOpener {
     var dismiss: (() -> Void)?
     /// Opens the Help window scene (`HelpWindowController.windowID`).
     var openHelp: (() -> Void)?
+    /// Opens the About window scene (`AboutWindowController.windowID`).
+    var openAbout: (() -> Void)?
 }
 
 @MainActor
@@ -63,6 +65,25 @@ enum HelpWindowController {
             window.makeKeyAndOrderFront(nil)
         } else {
             WindowOpener.shared.openHelp?()
+        }
+    }
+
+    private static func find() -> NSWindow? {
+        NSApp.windows.first { $0.identifier?.rawValue == windowID }
+    }
+}
+
+/// Opens the About window, or brings it to the front when it is open.
+@MainActor
+enum AboutWindowController {
+    static let windowID = "about"
+
+    static func show() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let window = find() {
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            WindowOpener.shared.openAbout?()
         }
     }
 

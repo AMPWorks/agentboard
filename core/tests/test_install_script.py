@@ -13,7 +13,9 @@ with --no-app, so they never touch the real ~/.claude, ~/.codex, or
 import atexit
 import json
 import os
+import plistlib
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -2821,7 +2823,7 @@ esac''')
         (co / "core" / "agentboard").mkdir()
         (co / "core" / "bin" / "agentboard").write_text(
             "#!/usr/bin/env python3\n_BAKED_AGENTBOARD_HOME = None\n")
-        (co / "core" / "agentboard" / "__init__.py").write_text("")
+        (co / "core" / "agentboard" / "__init__.py").write_text('__version__ = "7.8.9"\n')
         (co / "LICENSE").write_text("stub licence\n")
         return co
 
@@ -3611,6 +3613,111 @@ class BuildAppQuietTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertEqual(r.stdout, f"built and installed {prefix}/AgentBoard.app\n")
         self.assertTrue((prefix / "AgentBoard.app" / "Contents" / "Info.plist").is_file())
+
+
+@unittest.skipUnless(sys.platform == "darwin", "build-app.sh is macOS-only")
+class BuildAppVersionTests(unittest.TestCase):
+    """The bundle's version comes from core/agentboard/__init__.py, and
+    AgentBoardCommit names the checkout it was built from, when it is one."""
+
+    def setUp(self):
+        self.tc = _FakeToolchain(_tmpdir(self, "agentboard-buildapp-version-"),
+                                 working=("MacOSX27.0.sdk",))
+        self.co = self.tc.make_checkout()
+        self.init = self.co / "core" / "agentboard" / "__init__.py"
+
+    def _build(self, co=None, **extra_env):
+        """Builds and returns the bundle's Info.plist."""
+        co = co or self.co
+        r = self.tc.run_script(co, "build-app.sh", "--no-install", merge=True, **extra_env)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        with open(co / "app" / "build" / "AgentBoard.app" / "Contents" / "Info.plist", "rb") as f:
+            return plistlib.load(f)
+
+    def _git(self, cwd, *args):
+        r = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                            "-c", "commit.gpgsign=false", *args],
+                           cwd=cwd, env=self.tc.env(), capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def _commit_all(self, repo):
+        self._git(repo, "init", "-q")
+        self._git(repo, "add", "-A")
+        self._git(repo, "commit", "-qm", "x")
+        return self._git(repo, "rev-parse", "--short", "HEAD")
+
+    def test_both_version_keys_come_from_the_core_package(self):
+        info = self._build()
+        self.assertEqual((info["CFBundleShortVersionString"], info["CFBundleVersion"]),
+                         ("7.8.9", "7.8.9"))
+
+    def test_an_unreadable_version_stops_before_the_build(self):
+        for text in ("", "__version__ = make_version()\n", '__version__ = "1.0-beta"\n',
+                     '__version__ = "1.0"\n', '__version__ = "1.2.3.4"\n'):
+            with self.subTest(text=text):
+                self.init.write_text(text)
+                r = self.tc.run_script(self.co, "build-app.sh", "--no-install", merge=True)
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertEqual(r.stdout.splitlines(), [
+                    f'error: no __version__ = "N.N.N" line in {self.init}'])
+                self.assertEqual(self.tc.swift_starts(), [])
+
+    def test_without_core_the_version_is_zero(self):
+        shutil.rmtree(self.co / "core")
+        info = self._build()
+        self.assertEqual((info["CFBundleShortVersionString"], info["CFBundleVersion"]),
+                         ("0.0.0", "0.0.0"))
+
+    def test_a_clean_checkout_names_its_commit(self):
+        commit = self._commit_all(self.co)
+        (self.co / "untracked").write_text("x\n")
+        self.assertEqual(self._build()["AgentBoardCommit"], commit)
+
+    def test_a_modified_tracked_file_makes_it_dirty(self):
+        commit = self._commit_all(self.co)
+        (self.co / "LICENSE").write_text("changed\n")
+        self.assertEqual(self._build()["AgentBoardCommit"], f"{commit}-dirty")
+
+    def test_an_untracked_file_the_build_ships_makes_it_dirty(self):
+        (self.co / ".gitignore").write_text("*.pyc\n")
+        commit = self._commit_all(self.co)
+        (self.co / "core" / "agentboard" / "ignored.pyc").write_text("x\n")
+        self.assertEqual(self._build()["AgentBoardCommit"], commit)
+        for rel in ("core/agentboard/new.py", "app/Sources/AgentBoard/New.swift"):
+            with self.subTest(rel=rel):
+                path = self.co / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x\n")
+                self.assertEqual(self._build()["AgentBoardCommit"], f"{commit}-dirty")
+                path.unlink()
+
+    def test_a_checkout_reached_through_a_symlink_names_its_commit(self):
+        commit = self._commit_all(self.co)
+        link = self.tc.tmp / "link"
+        link.symlink_to(self.co)
+        self.assertEqual(self._build(link)["AgentBoardCommit"], commit)
+
+    def test_git_dir_in_the_environment_does_not_change_the_commit(self):
+        commit = self._commit_all(self.co)
+        other = self.tc.tmp / "other"
+        other.mkdir()
+        (other / "file").write_text("x\n")
+        self.assertNotEqual(self._commit_all(other), commit)
+        info = self._build(GIT_DIR=str(other / ".git"))
+        self.assertEqual(info["AgentBoardCommit"], commit)
+
+    def test_no_commit_without_git_metadata(self):
+        self.assertNotIn("AgentBoardCommit", self._build())
+
+    def test_no_commit_for_a_copy_inside_another_repo(self):
+        self._commit_all(self.tc.tmp)
+        self.assertNotIn("AgentBoardCommit", self._build())
+
+    def test_no_commit_when_git_fails(self):
+        self._commit_all(self.co)
+        _write_executable(self.tc.bin / "git", "exit 127")
+        self.assertNotIn("AgentBoardCommit", self._build())
 
 
 @unittest.skipUnless(sys.platform == "darwin", "build-app.sh/swift-test.sh are macOS-only")
