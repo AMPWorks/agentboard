@@ -241,19 +241,105 @@ enum MenuBarIconRenderer {
     /// The badge's opacity in the "off" half of its pulse.
     static let badgeDimmedOpacity = 0.25
 
+    /// Between the glyph and the first number, and between the numbers.
+    static let countSpacing: CGFloat = 3
+    /// How much smaller the Review count is than the menu bar font.
+    static let reviewSizeDelta: CGFloat = 2
+    /// The Review count's alpha in a template image, where only alpha counts
+    /// (`secondaryLabelColor` comes out opaque in one).
+    static let templateReviewOpacity = 0.55
+    /// Counts vary without limit, so the label cache starts over at this size.
+    static let labelCacheLimit = 64
+
     private static var cache: [MenuBarIconStyle: NSImage] = [:]
+    private static var labelCache: [LabelKey: NSImage] = [:]
+    static var labelCacheCount: Int { labelCache.count }
+
+    private struct LabelKey: Hashable {
+        var style: MenuBarIconStyle
+        var urgent: Int
+        var review: Int
+    }
+
+    /// The whole menu bar label: the glyph, then the urgent count, then a
+    /// smaller, dimmer Review count, each left out at 0. One image, because a
+    /// `MenuBarExtra` label becomes a status button with one image and one
+    /// plain title: a second `Text` is dropped and a joined one loses its
+    /// styling. With both counts 0 this is `image(for:)`, nil included.
+    static func labelImage(for style: MenuBarIconStyle, urgent: Int, review: Int,
+                           description: String = "AgentBoard") -> NSImage? {
+        guard urgent > 0 || review > 0 else { return image(for: style, description: description) }
+        let key = LabelKey(style: style, urgent: urgent, review: review)
+        if let cached = labelCache[key] {
+            cached.accessibilityDescription = description
+            return cached
+        }
+        guard let glyph = rendered(style, scale: 2) else { return nil }
+
+        let template = style.monochrome
+        let font = NSFont.menuBarFont(ofSize: 0)
+        var numbers: [NSAttributedString] = []
+        if urgent > 0 {
+            numbers.append(number(urgent, font: font, size: font.pointSize,
+                                  color: template ? .black : .labelColor))
+        }
+        if review > 0 {
+            numbers.append(number(review, font: font, size: font.pointSize - reviewSizeDelta,
+                                  color: template ? .black.withAlphaComponent(templateReviewOpacity)
+                                      : .secondaryLabelColor))
+        }
+        var x = glyph.size.width
+        var placed: [(text: NSAttributedString, x: CGFloat)] = []
+        for text in numbers {
+            x += countSpacing
+            placed.append((text, x))
+            x += ceil(text.size().width)
+        }
+        // The digits share a baseline that centers the larger ones.
+        let baseline = ((frameSize.height - font.capHeight) / 2).rounded()
+        // The handler runs under the menu bar's own appearance, so the
+        // dynamic colors follow it, not the app's or the system's setting.
+        let image = NSImage(size: CGSize(width: x, height: frameSize.height), flipped: false) { _ in
+            glyph.draw(in: CGRect(origin: .zero, size: glyph.size))
+            for (text, x) in placed {
+                // Without .usesLineFragmentOrigin the rect's origin is the baseline.
+                text.draw(with: CGRect(x: x, y: baseline, width: 0, height: 0), options: [])
+            }
+            return true
+        }
+        // Drawn again each time, never reused from another appearance.
+        image.cacheMode = .never
+        image.isTemplate = template
+        image.accessibilityDescription = description
+        if labelCache.count >= labelCacheLimit { labelCache.removeAll() }
+        labelCache[key] = image
+        return image
+    }
+
+    private static func number(_ value: Int, font: NSFont, size: CGFloat, color: NSColor) -> NSAttributedString {
+        let descriptor = font.fontDescriptor.addingAttributes([.featureSettings: [[
+            NSFontDescriptor.FeatureKey.typeIdentifier: kNumberSpacingType,
+            NSFontDescriptor.FeatureKey.selectorIdentifier: kMonospacedNumbersSelector,
+        ]]])
+        return NSAttributedString(string: "\(value)", attributes: [
+            .font: NSFont(descriptor: descriptor, size: size) ?? font,
+            .foregroundColor: color,
+        ])
+    }
 
     /// `nil` when there is nothing to render (`needsRendering` is false):
     /// the caller shows the template glyph instead.
     /// `description` is the image's spoken text (the menu bar's sentence);
     /// cached images take the latest one.
     static func image(for style: MenuBarIconStyle, scale: CGFloat = 2, description: String = "AgentBoard") -> NSImage? {
-        if let cached = cache[style] {
-            cached.accessibilityDescription = description
-            return cached
-        }
-        guard style.needsRendering else { return nil }
+        guard style.needsRendering, let image = rendered(style, scale: scale) else { return nil }
+        image.accessibilityDescription = description
+        return image
+    }
 
+    /// The glyph for any style, the plain ones included.
+    private static func rendered(_ style: MenuBarIconStyle, scale: CGFloat) -> NSImage? {
+        if let cached = cache[style] { return cached }
         let dark = style.darkMenuBar
         // A template image takes only the alpha; idle with a badge uses the
         // menu bar's label color so the glyph looks like the template one.
@@ -269,7 +355,6 @@ enum MenuBarIconRenderer {
         renderer.scale = scale
         guard let image = renderer.nsImage else { return nil }
         image.isTemplate = style.monochrome
-        image.accessibilityDescription = description
         cache[style] = image
         return image
     }

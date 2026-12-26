@@ -116,7 +116,9 @@ rm -rf "$WORK_DIR/fixtures"
 # A unique executable name: a bundle-less binary's defaults domain is its name.
 DOMAINS_BEFORE="$(defaults domains | tr ',' '\n' | sed 's/^ *//')"
 NAME="AgentBoardCapture$$"
-while printf '%s\n' "$DOMAINS_BEFORE" | grep -qx "$NAME"; do NAME="AgentBoardCapture$$-$RANDOM"; done
+# Not a pipe into grep -q: it stops reading at the match, and under pipefail
+# the writer's SIGPIPE would then turn that match into "no such domain".
+while grep -qx "$NAME" <<<"$DOMAINS_BEFORE"; do NAME="AgentBoardCapture$$-$RANDOM"; done
 mkdir -p "$WORK_DIR/bin"
 APP="$WORK_DIR/bin/$NAME"
 cp "$BINARY" "$APP"
@@ -151,7 +153,7 @@ stop_app() {
 cleanup() {
   stop_app
   # Only the domain this run created; never one that existed before.
-  if ! printf '%s\n' "$DOMAINS_BEFORE" | grep -qx "$NAME"; then
+  if ! grep -qx "$NAME" <<<"$DOMAINS_BEFORE"; then
     defaults delete "$NAME" >/dev/null 2>&1 || true
     rm -f "$HOME/Library/Preferences/$NAME.plist"
   fi

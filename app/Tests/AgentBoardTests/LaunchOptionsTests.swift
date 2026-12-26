@@ -18,7 +18,7 @@ struct LaunchOptionsTests {
 
     @Test func theWindowsByName() {
         #expect(window("settings") == .settings(nil))
-        #expect(window("dashboard") == .dashboard)
+        #expect(window("dashboard") == .dashboard(nil))
     }
 
     @Test(arguments: SettingsTab.allCases)
@@ -26,7 +26,14 @@ struct LaunchOptionsTests {
         #expect(window("settings:\(tab.rawValue)") == .settings(tab))
     }
 
-    @Test(arguments: ["", "settings:", "settings:nope", "settings:Machines", "Settings", "dashboard:x", "help"])
+    /// Everything after the first colon is the key.
+    @Test(arguments: ["x", "claude:sess-review-2", "codex:sess-1@5f1c2a7e-3b4d-4c8e-9a61-2d7b8e0c4f19"])
+    func theDashboardOnASession(_ key: String) {
+        #expect(window("dashboard:\(key)") == .dashboard(key))
+    }
+
+    @Test(arguments: ["", "settings:", "settings:nope", "settings:Machines", "Settings", "dashboard:",
+                      "dashboards", "help"])
     func anythingElseOpensNothing(_ value: String) {
         #expect(window(value) == nil)
     }

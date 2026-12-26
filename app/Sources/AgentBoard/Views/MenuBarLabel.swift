@@ -52,17 +52,7 @@ struct MenuBarLabel: View {
 
     var body: some View {
         let summary = self.summary
-        HStack(spacing: 3) {
-            icon(summary)
-            if summary.urgentCount > 0 {
-                Text("\(summary.urgentCount)")
-            }
-            if summary.reviewCount > 0 {
-                Text("\(summary.reviewCount)")
-                    .foregroundStyle(.secondary)
-                    .font(.caption2)
-            }
-        }
+        icon(summary)
         .help(tooltip(summary))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(summary.accessibilityDescription)
@@ -121,16 +111,17 @@ struct MenuBarLabel: View {
         .onChange(of: remoteMode) { applySettings() }
     }
 
-    /// The rendered glyph (colored, or a template image carrying the remote
-    /// badge when coloring is off), or today's template glyph when there is
-    /// nothing to render.
+    /// The glyph and its counts as one image (`MenuBarIconRenderer.labelImage`),
+    /// or the plain template glyph when there is nothing to render.
     @ViewBuilder
     private func icon(_ summary: MenuBarIconState.Summary) -> some View {
-        if let image = MenuBarIconRenderer.image(for: style(summary), description: summary.accessibilityDescription) {
+        if let image = MenuBarIconRenderer.labelImage(
+            for: style(summary), urgent: summary.urgentCount, review: summary.reviewCount,
+            description: summary.accessibilityDescription
+        ) {
             Image(nsImage: image)
         } else {
             Image(systemName: MenuBarIconRenderer.symbolName)
-                .symbolVariant(summary.urgentCount > 0 ? .fill : .none)
         }
     }
 
@@ -162,7 +153,8 @@ struct MenuBarLabel: View {
         switch window {
         case .settings(let tab):
             SettingsWindowController.show(using: openSettings, tab: tab)
-        case .dashboard:
+        case .dashboard(let key):
+            if let key { store.requestSelection(key) }
             // With no window yet `show()` only opens one, which for an
             // accessory app lands behind the frontmost app.
             NSApp.activate(ignoringOtherApps: true)

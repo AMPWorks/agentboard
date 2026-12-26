@@ -57,14 +57,15 @@ interrupted shows that first, whatever its PRs say.
 
 The menu bar icon takes the color of the most urgent session, and it flashes red when a session
 newly needs you until you have seen it. The number next to it counts the sessions that need you
-or were interrupted, or the ones in Review when there are none.
+or were interrupted, and a smaller, dimmer one counts those in Review. Each is left out when it
+is 0.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/menu-bar-icon-dark.png">
-  <img src="docs/images/menu-bar-icon-light.png" width="48" alt="The AgentBoard menu bar icon in red, with the number of sessions that need you">
+  <img src="docs/images/menu-bar-icon-light.png" width="56" alt="The AgentBoard menu bar icon in red, then a white 5 for the sessions that need you or were interrupted and a smaller gray 3 for those in Review">
 </picture>
 
-With other Macs [paired](#pair-your-other-macs), the icon, the number and the flash are still this
+With other Macs [paired](#pair-your-other-macs), the icon, the numbers and the flash are still this
 Mac's. A small diamond at the icon's corner means a session on another Mac needs you (red) or was
 interrupted (orange). Settings → Machines → **Other Macs in the menu bar icon** can merge the other
 Macs into the icon or leave them out. Notifications and sounds, if you turn them on, cover the other
@@ -79,7 +80,7 @@ Claude Code's auto mode blocked over the last 7 days.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/dashboard-dark.png">
-  <img src="docs/images/dashboard-light.png" width="800" alt="The AgentBoard dashboard window with a state sidebar, the session list and the detail pane">
+  <img src="docs/images/dashboard-light.png" width="800" alt="The AgentBoard dashboard window with a state sidebar, the session list and the detail pane. The list mixes this Mac's sessions with one on a Mac mini and a dimmed one on a Studio that is offline">
 </picture>
 
 Each row shows the tool (C for Claude Code, X for Codex), the session's title, its project and
@@ -93,7 +94,7 @@ branch, and what it is waiting on. It can also have:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/session-row-dark.png">
-  <img src="docs/images/session-row-light.png" width="422" alt="One session row in Review with its PR buttons">
+  <img src="docs/images/session-row-light.png" width="296" alt="One session row in Review with its PR buttons">
 </picture>
 
 Full rules: [State](docs/REFERENCE.md#state) and [Menu bar icon](docs/REFERENCE.md#menu-bar-icon).

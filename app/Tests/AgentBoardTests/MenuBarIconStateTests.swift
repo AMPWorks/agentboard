@@ -179,6 +179,128 @@ struct MenuBarIconRendererTests {
     }
 }
 
+@Suite("MenuBarIconRenderer.labelImage")
+@MainActor
+struct MenuBarLabelImageTests {
+    private static let scale = 2
+
+    private func label(_ urgent: Int, _ review: Int, tier: MenuBarIconState.Tier = .needsYou,
+                       monochrome: Bool = false) throws -> NSImage {
+        try #require(MenuBarIconRenderer.labelImage(
+            for: MenuBarIconStyle(tier: tier, darkMenuBar: false, monochrome: monochrome),
+            urgent: urgent, review: review))
+    }
+
+    /// Draws the image at 2x as the menu bar would, under `appearance`.
+    private func bitmap(_ image: NSImage, _ appearance: NSAppearance.Name = .vibrantLight) throws -> NSBitmapImageRep {
+        let rep = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(image.size.width) * Self.scale,
+            pixelsHigh: Int(image.size.height) * Self.scale, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        rep.size = image.size
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = try #require(NSGraphicsContext(bitmapImageRep: rep))
+        try #require(NSAppearance(named: appearance)).performAsCurrentDrawingAppearance {
+            image.draw(in: CGRect(origin: .zero, size: image.size))
+        }
+        return rep
+    }
+
+    /// The most opaque pixel in the columns `points` (in points) covers.
+    private func strongest(_ rep: NSBitmapImageRep, in points: Range<CGFloat>) -> (alpha: CGFloat, brightness: CGFloat) {
+        var best: (alpha: CGFloat, brightness: CGFloat) = (0, 0)
+        for x in Int(points.lowerBound) * Self.scale ..< Int(points.upperBound) * Self.scale {
+            for y in 0..<rep.pixelsHigh {
+                guard let color = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
+                      color.alphaComponent > best.alpha else { continue }
+                best = (color.alphaComponent, (color.redComponent + color.greenComponent + color.blueComponent) / 3)
+            }
+        }
+        return best
+    }
+
+    /// The columns of the urgent and the Review number in a 5 and 3 label.
+    private func columns() throws -> (urgent: Range<CGFloat>, review: Range<CGFloat>, width: CGFloat) {
+        let glyph = MenuBarIconRenderer.frameSize.width
+        let one = try label(5, 0).size.width
+        let two = try label(5, 3).size.width
+        return (glyph..<one, one..<two, two)
+    }
+
+    @Test(arguments: [NSAppearance.Name.vibrantLight, .vibrantDark])
+    func bothNumbersFollowTheMenuBarAppearance(_ appearance: NSAppearance.Name) throws {
+        let image = try label(5, 3)
+        #expect(!image.isTemplate)
+        let rep = try bitmap(image, appearance)
+        let columns = try columns()
+        let urgent = strongest(rep, in: columns.urgent)
+        let review = strongest(rep, in: columns.review)
+        #expect(urgent.alpha > 0.6)
+        #expect(appearance == .vibrantDark ? urgent.brightness > 0.8 : urgent.brightness < 0.3)
+        #expect(review.alpha > 0.15)
+        // Fainter either way: less opaque, or closer to the bar's own shade.
+        let contrast = { (p: (alpha: CGFloat, brightness: CGFloat)) in
+            p.alpha * (appearance == .vibrantDark ? p.brightness : 1 - p.brightness)
+        }
+        #expect(contrast(review) > 0.1)
+        #expect(contrast(review) < contrast(urgent) - 0.1)
+    }
+
+    @Test func eachCountTakesItsOwnRoom() throws {
+        let glyph = MenuBarIconRenderer.frameSize.width
+        let both = try label(5, 3).size.width
+        let urgentOnly = try label(5, 0).size.width
+        let reviewOnly = try label(0, 3).size.width
+        #expect(urgentOnly > glyph)
+        #expect(both > urgentOnly)
+        #expect(reviewOnly > glyph && reviewOnly < urgentOnly)
+        #expect(try label(15, 3).size.width > both)
+        // Monospaced digits: the label keeps its width as a count changes.
+        #expect(try label(1, 1).size.width == both)
+    }
+
+    @Test func withoutColorItIsATemplateWithAFainterReviewCount() throws {
+        let image = try label(5, 3, monochrome: true)
+        #expect(image.isTemplate)
+        let rep = try bitmap(image)
+        let columns = try columns()
+        #expect(image.size.width == columns.width)
+        #expect(strongest(rep, in: 0..<MenuBarIconRenderer.frameSize.width).alpha > 0.9)
+        let urgent = strongest(rep, in: columns.urgent).alpha
+        let review = strongest(rep, in: columns.review).alpha
+        #expect(urgent > 0.9)
+        #expect(review > 0.3 && review < 0.65)
+    }
+
+    @Test func anIdleGlyphIsStillDrawnNextToACount() throws {
+        let rep = try bitmap(try label(0, 3, tier: .idle))
+        #expect(strongest(rep, in: 0..<MenuBarIconRenderer.frameSize.width).alpha > 0.5)
+    }
+
+    @Test func withoutCountsItIsTheGlyphAlone() {
+        let colored = MenuBarIconStyle(tier: .running, darkMenuBar: false)
+        let label = MenuBarIconRenderer.labelImage(for: colored, urgent: 0, review: 0)
+        #expect(label != nil && label === MenuBarIconRenderer.image(for: colored))
+        #expect(MenuBarIconRenderer.labelImage(
+            for: MenuBarIconStyle(tier: .idle, darkMenuBar: false), urgent: 0, review: 0) == nil)
+        #expect(MenuBarIconRenderer.labelImage(
+            for: MenuBarIconStyle(tier: .running, darkMenuBar: false, monochrome: true), urgent: 0, review: 0) == nil)
+    }
+
+    @Test func theSpokenTextIsTheLatestAndTheCacheIsBounded() throws {
+        let style = MenuBarIconStyle(tier: .needsYou, darkMenuBar: false)
+        let first = MenuBarIconRenderer.labelImage(for: style, urgent: 900, review: 1, description: "one")
+        let second = MenuBarIconRenderer.labelImage(for: style, urgent: 900, review: 1, description: "two")
+        #expect(first != nil && first === second)
+        #expect(second?.accessibilityDescription == "two")
+        for urgent in 1...(2 * MenuBarIconRenderer.labelCacheLimit) {
+            _ = MenuBarIconRenderer.labelImage(for: style, urgent: urgent, review: 1)
+        }
+        #expect(MenuBarIconRenderer.labelCacheCount <= MenuBarIconRenderer.labelCacheLimit)
+    }
+}
+
 @Suite("Fixture snapshots")
 struct FixtureSnapshotTests {
     /// app/Fixtures, found relative to this source file.

@@ -19,7 +19,8 @@ agentboard/
     tests/                  unittest suite — python3 -m unittest discover core/tests
   app/                      SwiftUI menu bar app (macOS 14+), built by scripts/build-app.sh
   scripts/                  install.sh, uninstall.sh, build-app.sh, swift-test.sh,
-                             capture-popover.sh (+ capture_scenarios.py, capture_tool.swift),
+                             capture-popover.sh and capture-dashboard.sh
+                             (+ capture_scenarios.py, capture_tool.swift),
                              measure-window-leak.sh
 ```
 
@@ -186,6 +187,32 @@ It needs Screen Recording and Accessibility permission for the terminal, moves t
 the click (and puts it back), and refuses to run while another AgentBoard is running. Quiet by
 default (`--verbose` or `AGENTBOARD_VERBOSE=1` streams the log, `app/build/usability/capture-popover.log`).
 
+### Capturing the dashboard
+
+`scripts/capture-dashboard.sh` screenshots the dashboard window for the README, in light and dark:
+
+```
+scripts/build-app.sh --no-install
+scripts/capture-dashboard.sh                    # PNGs in app/build/dashboard/shots/
+scripts/capture-dashboard.sh --out docs/images  # replace the README's
+scripts/capture-dashboard.sh --keep-full        # also the full-size captures, in app/build/dashboard/
+```
+
+The board is `readme_dashboard` in `scripts/capture_scenarios.py` (its `--dashboard` flag): the
+sample's sessions, time-shifted to now, with one in Needs you on a live Mac mini and one in Review
+on an offline Studio, so both kinds of remote row are in view. It is not a popover scenario, so
+`capture-popover.sh` never shoots it. The script opens the window at launch with the session to
+show selected (`AGENTBOARD_OPEN_AT_LAUNCH=dashboard:<session key>`), sizes it to 1100x720 points
+and captures just that window at 2x, then scales it to 1600 px.
+
+Unlike `capture-popover.sh` it clicks nothing, so it may run beside the installed AgentBoard. The
+copy it runs has a unique name (so its own defaults domain, where light or dark is set through the
+app's Appearance setting, never System Settings), a temporary `AGENTBOARD_HOME` and
+`AGENTBOARD_NO_HOTKEY=1`; all of it is removed on exit. It needs Screen Recording and Accessibility
+permission for the terminal and a Retina display, and takes the focus for a few seconds per
+capture; it fails, leaving the old images alone, if the copy loses the focus or a capture comes out
+blank or at the wrong size. Output goes to `app/build/dashboard/capture-dashboard.log`.
+
 ### Measuring whether an open window leaks
 
 SwiftUI adds an observation registration on some re-renders of a window and keeps it until the
@@ -250,25 +277,39 @@ token can appear:
    ' app/Fixtures/snapshot.json "$TMPDIR/snapshot-now.json"
    ```
 
-For the popover alone, `scripts/capture-popover.sh --only '^readme-popover'` covers steps 1 to 4
-and 8 (it saves the panel without its shadow, at the README's width, with closed and merged PRs
-shown), and `--only '^readme-machines'` does the same for `machines`; the manual steps below cover the other windows.
+Scripts take most of them, with none of the steps below:
+
+- `popover` and `machines`: `scripts/capture-popover.sh --only '^readme-popover'` (the panel without
+  its shadow, at the README's width, with closed and merged PRs shown) and `--only '^readme-machines'`.
+- `dashboard`: `scripts/capture-dashboard.sh --out docs/images`.
+- `session-row`: the selected row, cropped from the full-size captures that
+  `scripts/capture-dashboard.sh --keep-full` leaves in `app/build/dashboard/`
+  (`sips --cropOffset 1058 394 -c 132 592 dashboard-light-full.png --out session-row-light.png`).
+
+The steps below cover `settings` and `menu-bar-icon`.
 
 3. Note the defaults domains (`defaults domains | tr ',' '\n' | sed 's/^ //' | sort`), then launch
    the bare binary against an empty data directory:
    `AGENTBOARD_HOME=$(mktemp -d) AGENTBOARD_FIXTURE_PATH="$TMPDIR/snapshot-now.json" app/.build/release/AgentBoard`.
    It has no bundle id, so its settings go to a defaults domain of its own, and fixture mode posts
    no notifications and runs no actions.
-4. In its Settings leave General → Appearance on **System**, turn on General → **Show closed and
-   merged PRs** (so a row shows colored PR buttons), check that the Advanced → CLI & Data fields
-   are empty, and go back to the General tab.
+4. In its Settings leave General → Appearance on **System**, check that the Advanced → CLI & Data
+   fields are empty, and go back to the General tab.
 5. Take two passes, one with the Mac set to the **Light** appearance (System Settings, Appearance)
-   and one set to **Dark**. In each, capture the popover, the Settings window (on its General tab,
-   search field empty) and the dashboard (⌃⌥⌘A, with the "Fix missing counter switch case" row
-   selected) with ⌘⇧4, then Space, then a click on the window, plus a generous ⌘⇧4 rectangle
-   around the menu bar icon.
-6. Crop the menu bar icon to the status item alone and the session row out of the dashboard
-   capture (`sips --cropOffset`), downscale with `sips -Z 1600` or less, and name the files
+   and one set to **Dark**. In each, capture the Settings window (on its General tab, search field
+   empty) with ⌘⇧4, then Space, then a click on the window, and the menu bar icon by the status
+   item's own rect, so nothing needs cropping and both passes give the same size:
+
+   ```
+   eval "$(sed -n '/^icon_rect() {/,/^}/p' scripts/capture-popover.sh)"
+   NAME=AgentBoard        # the running binary's file name
+   screencapture -x -R "$(icon_rect | tr -d ' ')" menu-bar-icon-dark.png
+   ```
+
+   The icon should be red with a white 5 (`needs_you` + `interrupted`) and a smaller gray 3
+   (`review`). Over a dark wallpaper the menu bar stays dark in Light too, and then so
+   do the numbers' colors.
+6. Downscale the Settings captures with `sips -Z 1600` or less, and name the files
    `<name>-light.png` / `<name>-dark.png`.
 7. Look at every image, and OCR it (Vision's `VNRecognizeTextRequest`): every project, branch and
    title must come from the fixture (widget-service, billing-api, ...), with no other menu bar

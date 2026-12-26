@@ -13,7 +13,7 @@ JSON contract:
 - `app/` is a SwiftPM/SwiftUI menu bar app (macOS 14+, Swift 6 language mode, no dependencies).
   It never opens the database; it shells out to the CLI for everything.
 - `scripts/` holds `install.sh`, `uninstall.sh`, `build-app.sh`, `swift-test.sh`, and
-  `capture-popover.sh` (popover screenshots in many states, see docs/DEVELOPMENT.md).
+  `capture-popover.sh` and `capture-dashboard.sh` (screenshots, see docs/DEVELOPMENT.md).
   docs/REFERENCE.md documents their behavior in depth; SPEC.md is the original design contract
   (snapshot JSON shape, state rules).
 
@@ -67,7 +67,7 @@ that exact definition shape (`name() {` on its own line, closing `}` in column 0
 **Data flow.** Claude/Codex run `agentboard hook --tool X` on every lifecycle event. `hook.py`
 appends to `events` and upserts `sessions`. `reconcile.compute_state` turns a session row plus its
 triage and links into exactly one of `done`, `snoozed`, `needs_you`, `interrupted`, `review`,
-`running`, `unconcluded` (checked in that priority order). `cli.build_snapshot` emits the JSON that
+`running`, `unconcluded` (precedence: its docstring). `cli.build_snapshot` emits the JSON that
 `app/.../Models/Snapshot.swift` decodes, merging in other Macs' sessions from the
 `peers/<id>.json` caches that `peer-sync` writes (`peers.py`; peer sync ships each origin's
 derived snapshot entries, not event rows, since state depends on that Mac's pids and registry). `backfill.py` fills the same tables from transcripts on
@@ -99,8 +99,8 @@ struct must not observe the store: re-rendering an open window leaks until it cl
 
 **Integrations are generic only** (`links.py`): `agentboard link`/`status`, the `inbox/` drop
 directory, provider commands from `config.json`, and `gh pr list`. Nothing team- or host-specific
-may be hard-coded. `snapshot` must never touch the network; only `refresh-links`, `peer-sync`
-and the `--machine` branch of `focus`/`resume`/`mark` (one bounded ssh call each) may.
+may be hard-coded. `snapshot` must never touch the network; only `refresh-links`, `peer-sync`,
+`peer-open` and the `--machine` branch of `focus`/`resume`/`mark` (one bounded ssh call each) may.
 `peer-gate` is the forced command a paired Mac's key runs: keep its verb list fixed and never
 pass text it receives to a shell.
 
