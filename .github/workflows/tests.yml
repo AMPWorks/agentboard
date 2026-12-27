@@ -36,7 +36,7 @@ jobs:
       - name: Build the app
         run: scripts/build-app.sh --no-install
       - name: Run the Python suite
-        run: python3 -m unittest discover core/tests
+        run: python3 -m unittest discover -v core/tests
       - name: Print the full build log
         if: failure()
         run: if [ -f app/build/build-app.log ]; then cat app/build/build-app.log; fi
