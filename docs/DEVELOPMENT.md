@@ -139,6 +139,24 @@ plus `-Xswiftc -plugin-path -Xswiftc /Library/Developer/CommandLineTools/usr/lib
 where the plugin sits in that subdirectory, and `SDKROOT=<an older SDK>` where the default SDK
 can't expand SwiftUI macros.
 
+### Continuous integration
+
+`.github/workflows/tests.yml` runs both suites on every pull request and every push to `main`, in two
+parallel jobs on GitHub's `macos-26` runners:
+
+- `python` builds the app with `scripts/build-app.sh --no-install`, then runs the Python suite on
+  Python 3.11, the oldest supported. The build comes first because some tests build the app
+  under a time limit, which a cold build on a runner could exceed.
+- `swift` runs `scripts/swift-test.sh`.
+
+Both use the runner image's default Xcode. GitHub has no macOS 14 runner, so CI does not cover the oldest macOS
+the app supports. When a job fails, its last step prints the full log of a failed app build or Swift
+run, since the scripts themselves show only the errors.
+
+A pull request from a fork runs its own code, so the workflow has a read-only token and no secrets, and
+must stay on GitHub's runners and on `pull_request`, never `pull_request_target`. Actions are pinned
+to a commit.
+
 ### Test isolation: UserDefaults
 
 App tests take their defaults from `TestDefaults().defaults`
