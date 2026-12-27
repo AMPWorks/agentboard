@@ -12,10 +12,10 @@ scripts/swift-test.sh                     # the app
 ```
 
 If your `python3` is older, name a newer one, such as `python3.12`. Both suites have to pass, and a
-change in behavior needs a test. GitHub runs both on every pull request; if it is your first one here,
-the run may wait for a maintainer's approval. [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) covers the layout, the
-rules that keep tests away from your real data, and the screenshots. [CLAUDE.md](CLAUDE.md) lists the
-code's conventions.
+change in behavior needs a test. GitHub runs both on every pull request; if it is your first one
+here, the run may wait for a maintainer's approval. [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)
+covers the layout, the rules that keep tests away from your real data, and the screenshots.
+[CLAUDE.md](CLAUDE.md) lists the code's conventions.
 
 ## File headers
 

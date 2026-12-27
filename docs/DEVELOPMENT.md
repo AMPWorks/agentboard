@@ -149,9 +149,9 @@ parallel jobs on GitHub's `macos-26` runners:
   under a time limit, which a cold build on a runner could exceed.
 - `swift` runs `scripts/swift-test.sh`.
 
-Both use the runner image's default Xcode. GitHub has no macOS 14 runner, so CI does not cover the oldest macOS
-the app supports. When a job fails, its last step prints the full log of a failed app build or Swift
-run, since the scripts themselves show only the errors.
+Both use the runner image's default Xcode. GitHub has no macOS 14 runner, so CI does not cover the
+oldest macOS the app supports. When a job fails, its last step prints the full log of a failed app
+build or Swift run, since the scripts themselves show only the errors.
 
 A pull request from a fork runs its own code, so the workflow has a read-only token and no secrets, and
 must stay on GitHub's runners and on `pull_request`, never `pull_request_target`. Actions are pinned

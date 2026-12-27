@@ -1552,3 +1552,20 @@ agreement) and a security policy that points to GitHub's private reporting, sinc
 another Mac ssh access. README and Help now describe the layered hook install by its files instead
 of by the name of a private repo. Releases are source only: a downloadable app would need a
 Developer ID and notarization to open without warnings.
+
+## 2026-12-27 06:23:22 UTC — Both test suites run in GitHub Actions
+
+Only the licence check ran in CI, so a pull request showed nothing about the tests. `tests.yml` now
+runs the Python suite and the Swift tests on every pull request and every push to `main`, as two
+parallel jobs so that one failing does not hide the other. Both use GitHub's hosted `macos-26`
+runners, named rather than `macos-latest` so the image changes only when we change it. A fork's pull
+request runs its own code, which rules out a self-hosted Mac, `pull_request_target` and secrets. The
+Python job uses 3.11, the oldest supported version, and builds the app first: that checks the release
+build and leaves a warm build for the tests that build it under a time limit.
+
+Two tests assumed a developer's Mac. The iTerm script compiles only against the terms in the
+installed app, so that test now skips where iTerm is missing. The other found a real defect: the
+runner's `bash` is macOS's own 3.2, which returns 1 for a missing command where newer ones return 127,
+and the build lock read that 1 as "another build has it". The lock fix is a separate change. The
+image's ssh has no post-quantum key type, so the tests that use one skip there and still need a
+newer Mac.
