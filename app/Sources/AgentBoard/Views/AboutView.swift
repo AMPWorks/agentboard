@@ -12,10 +12,7 @@ struct AboutView: View {
 
     var body: some View {
         VStack(spacing: 14) {
-            Image(systemName: MenuBarIconRenderer.symbolName)
-                .font(.system(size: 44))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
+            icon.accessibilityHidden(true)
             VStack(spacing: 4) {
                 Text("AgentBoard")
                     .font(.title.weight(.semibold))
@@ -42,5 +39,18 @@ struct AboutView: View {
         .padding(.vertical, 24)
         .frame(minWidth: 320)
         .fixedSize()
+    }
+
+    /// The app icon, or the menu bar glyph when there is none to load.
+    @ViewBuilder private var icon: some View {
+        if let image = info.iconFile.flatMap({ Bundle.main.image(forResource: $0) }) {
+            Image(nsImage: image)
+                .resizable()
+                .frame(width: 96, height: 96)
+        } else {
+            Image(systemName: MenuBarIconRenderer.symbolName)
+                .font(.system(size: 44))
+                .foregroundStyle(.secondary)
+        }
     }
 }

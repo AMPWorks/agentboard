@@ -751,6 +751,7 @@ mkdir -p "$APP_BUNDLE/Contents/Resources/Fixtures"
 
 run_step cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/AgentBoard"
 run_step cp "$APP_DIR/Fixtures/snapshot.json" "$APP_BUNDLE/Contents/Resources/Fixtures/snapshot.json"
+run_step cp "$APP_DIR/Resources/AppIcon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 run_step cp "$ROOT_DIR/LICENSE" "$APP_BUNDLE/Contents/Resources/LICENSE"
 if [[ -f "$ROOT_DIR/NOTICE" ]]; then
   run_step cp "$ROOT_DIR/NOTICE" "$APP_BUNDLE/Contents/Resources/NOTICE"
@@ -787,6 +788,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
     <string>APPL</string>
     <key>CFBundleExecutable</key>
     <string>AgentBoard</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>

@@ -2819,6 +2819,8 @@ esac''')
             dest.chmod(0o755)
         (co / "app" / "Fixtures").mkdir(parents=True)
         (co / "app" / "Fixtures" / "snapshot.json").write_text("{}\n")
+        (co / "app" / "Resources").mkdir()
+        (co / "app" / "Resources" / "AppIcon.icns").write_bytes(b"stub icon\n")
         (co / "core" / "bin").mkdir(parents=True)
         (co / "core" / "agentboard").mkdir()
         (co / "core" / "bin" / "agentboard").write_text(
@@ -3555,6 +3557,36 @@ class BuildAppQuietTests(unittest.TestCase):
         self.assertEqual((res / "NOTICE").read_text(), "stub notice\n")
         info = (res.parent / "Info.plist").read_text()
         self.assertIn("<string>Copyright 2026 AMP Works, LLC.", info)
+
+    def test_bundle_carries_the_icon(self):
+        tc = _FakeToolchain(_tmpdir(self, "agentboard-buildapp-quiet-"), working=("MacOSX27.0.sdk",))
+        co, _ = self._setup(tc)
+        contents = co / "app" / "build" / "AgentBoard.app" / "Contents"
+        r = tc.run_script(co, "build-app.sh", "--no-install", merge=True)
+        self.assertEqual((r.returncode, r.stdout), (0, "built app/build/AgentBoard.app\n"))
+        self.assertEqual((contents / "Resources" / "AppIcon.icns").read_bytes(), b"stub icon\n")
+        info = plistlib.loads((contents / "Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleIconFile"], "AppIcon")
+        (co / "app" / "Resources" / "AppIcon.icns").unlink()
+        r = tc.run_script(co, "build-app.sh", "--no-install", merge=True)
+        self.assertNotEqual(r.returncode, 0, "a missing icon stops the build")
+        self.assertIn("AppIcon.icns: No such file", r.stdout)
+
+    def test_the_committed_icon_has_exactly_the_eight_images(self):
+        data = (SCRIPTS_DIR.parent / "app" / "Resources" / "AppIcon.icns").read_bytes()
+        self.assertEqual((data[:4], int.from_bytes(data[4:8], "big")), (b"icns", len(data)))
+        kinds, offset = set(), 8
+        while offset < len(data):
+            size = int.from_bytes(data[offset + 4:offset + 8], "big")
+            self.assertGreater(size, 8, "an empty or broken entry")
+            kinds.add(data[offset:offset + 4].decode("ascii"))
+            offset += size
+        self.assertEqual(offset, len(data))
+        # 128, 256 and 512 pt at 1x and 2x, and 16 and 32 pt at 2x. The 1x ones
+        # for 16 and 32 pt (ic04, ic05) stay out: with them, macOS 27 shows a shrunken
+        # icon on a gray plate at those sizes on a non-Retina display.
+        self.assertEqual(kinds - {"info"}, {"ic11", "ic12", "ic07", "ic13", "ic08", "ic14",
+                                            "ic09", "ic10"})
 
     def test_fallback_note_plus_one_line(self):
         tc = _clt27(self)
