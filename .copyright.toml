@@ -8,4 +8,4 @@ license = "Apache-2.0"
 previous_owners = ["AMPWorks Studios"]
 exclude = []
 # Files that cannot carry a header: listed by name in REUSE.toml's managed block.
-annotate = ["**/*.png", "**/*.jsonl", "NOTICE"]
+annotate = ["**/*.png", "**/*.jsonl", "**/*.icns", "NOTICE"]

@@ -12,8 +12,9 @@ JSON contract:
   derives each session's state.
 - `app/` is a SwiftPM/SwiftUI menu bar app (macOS 14+, Swift 6 language mode, no dependencies).
   It never opens the database; it shells out to the CLI for everything.
-- `scripts/` holds `install.sh`, `uninstall.sh`, `build-app.sh`, `swift-test.sh`, and
-  `capture-popover.sh` and `capture-dashboard.sh` (screenshots, see docs/DEVELOPMENT.md).
+- `scripts/` holds `install.sh`, `uninstall.sh`, `build-app.sh`, `swift-test.sh`,
+  `capture-popover.sh` and `capture-dashboard.sh` (screenshots, see docs/DEVELOPMENT.md), and
+  `make-app-icon.swift` (only to change the icon).
   docs/REFERENCE.md documents their behavior in depth; SPEC.md is the original design contract
   (snapshot JSON shape, state rules).
 
@@ -145,7 +146,7 @@ pass text it receives to a shell.
 - Every new control (`Button`, `Toggle`, `Picker`, `Menu`, `TextField`, `SecureField`, `SwiftUI.Link`)
   gets a `.help("what it does")` tooltip, or `// no-tooltip: <reason>` on its line;
   `core/tests/test_app_tooltips.py` enforces it.
-- New code files start with the two SPDX lines from `.copyright.toml` (after any shebang; its year stays 2026, the first year, in every file, NOTICE and the bundle string); `test_copyright_headers` enforces it. A new image or `.jsonl` needs `copyright-audit.py apply` to list it in `REUSE.toml`, or the test and CI's `reuse lint` fail.
+- New code files start with the two SPDX lines from `.copyright.toml` (after any shebang; its year stays 2026, the first year, in every file, NOTICE and the bundle string); `test_copyright_headers` enforces it. A new image, `.icns` or `.jsonl` needs `copyright-audit.py apply` to list it in `REUSE.toml`, or the test and CI's `reuse lint` fail.
 - Snapshot JSON: adding fields is safe (the Swift model decodes leniently and defaults missing
   ones). Removing or renaming a field breaks the app.
 - The version is `__version__` in `core/agentboard/__init__.py`, nowhere else (`build-app.sh` copies it

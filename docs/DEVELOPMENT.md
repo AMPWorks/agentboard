@@ -113,7 +113,8 @@ are interrupted:
 - App tests make temp files in `TestTemp.directory`, never in `FileManager`'s
   `temporaryDirectory` or `NSTemporaryDirectory()`, which ignore `TMPDIR` too.
 - An interrupted script stops the whole build itself: SwiftPM leaves its compilers running when
-  it gets a signal.
+  it gets a signal. A run waiting for the lock on `app/` (below) leaves nothing behind either, even
+  after a `kill -9`.
 
 Both scripts lock `app/`, so a second run in the same checkout prints a line and waits. SwiftPM's
 own lock is a file in `$TMPDIR` and can't do that between private ones. A bare `swift build` or
@@ -359,6 +360,17 @@ The steps below cover `settings` and `menu-bar-icon`.
    `io.github.agentboard` or any domain that existed before), remove the temporary data
    directory, restore your appearance setting and relaunch AgentBoard
    (`open ~/Applications/AgentBoard.app`).
+
+### Changing the app icon
+
+`app/Resources/AppIcon.icns` is a committed file that `build-app.sh` only copies. To change the
+look, edit `scripts/make-app-icon.swift`, run `swift scripts/make-app-icon.swift` and commit both.
+The script leaves out the 1x images for 16 and 32 pt: with them, macOS 27 shows a shrunken icon on a
+gray plate at those sizes on a non-Retina display, though a Retina one looks fine. Without them it
+scales a larger image down cleanly. Check the built app's icon as Finder shows it
+(`NSWorkspace.shared.icon(forFile:)`), at 16 and 32 pt too, not only the drawing. Don't draw it with
+SF Symbols: Apple's licence does not allow them in app icons. Another macOS version may encode the
+same picture differently, so no test compares the file with the script's output.
 
 ## Development log and agent guide
 
