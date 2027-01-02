@@ -96,15 +96,25 @@ LOG_STARTED=0        # 1 once RUN_LOG is this run's own
 KEEP_LOG=0           # 1 once its path was printed, or the run was interrupted
 
 # Runs a function or command in the background and returns its status.
-# Waiting with `wait` lets a signal trap run at once instead of after the
-# command. The process group of its own keeps Ctrl-C away from it: the trap
+# Polls until the command has ended, so that a signal trap runs within one
+# sleep: bash 3.2 can miss a signal that arrives while `wait` starts, and
+# would act on it only when that `wait` ends. Each sleep is a job as well:
+# during a foreground one, bash 3.2 can lose a Ctrl-C altogether.
+# The process group of its own keeps Ctrl-C away from the command: the trap
 # must find the process tree whole to be able to stop it (see stop_run).
+# fd 3 carries the command's stderr past the fork, where bash itself may
+# print "child setpgid ... Operation not permitted", which means nothing.
 run_waiting() {
-  local rc=0
+  local rc=0 pid
   set -m
-  { set +m; "$@"; } </dev/null &
+  { { set +m; "$@" 2>&3 3>&-; } </dev/null & } 3>&2 2>/dev/null
   set +m
-  wait "$!" || rc=$?
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    /bin/sleep 0.2 </dev/null >/dev/null 2>&1 &
+    wait "$!" || true
+  done
+  wait "$pid" || rc=$?
   return "$rc"
 }
 
@@ -125,9 +135,12 @@ process_tree() {
 # Stops whatever this run still has going. Signalling swift alone is not
 # enough: on SIGINT and SIGTERM alike SwiftPM exits and leaves its compilers,
 # each in a process group of its own, running (seen with Swift 6.4). So
-# freeze the tree until it no longer grows, then end all of it.
+# freeze the tree until it no longer grows, then end all of it. What is left
+# after 3-4 s (SECONDS counts whole ones) is killed, by the clock: on a loaded
+# Mac each round takes longer. The time to give up counts from the first KILL,
+# so that however long a round stalls, KILL is sent and has time to work.
 stop_run() {
-  local roots pids="" more p i nl=$'\n'
+  local roots pids="" more p i start killed="" nl=$'\n'
   roots="$(jobs -p)"
   roots="${roots//$nl/ }"
   [[ -n "$roots" ]] || return 0
@@ -143,13 +156,18 @@ stop_run() {
   [[ -n "$pids" ]] || return 0
   kill -TERM $pids
   kill -CONT $pids
-  for i in {1..50}; do
+  start=$SECONDS
+  while :; do
     more=""
     for p in $pids; do
       if kill -0 "$p"; then more="$more $p"; fi
     done
     [[ -n "$more" ]] || break
-    if [[ "$i" -eq 30 ]]; then kill -KILL $more; fi
+    if [[ -n "$killed" ]] && (( SECONDS - killed >= 5 )); then break; fi
+    if (( SECONDS - start >= 4 )); then
+      kill -KILL $more
+      killed="${killed:-$SECONDS}"
+    fi
     /bin/sleep 0.1
   done
   if [[ -z "$more" ]]; then wait; fi
@@ -171,12 +189,13 @@ clean_up_run() {
   exit "$rc"
 }
 
-# Takes an exclusive flock on the open directory at fd $1. Returns 1 when
-# another process has it and $2 is "nowait", 2 when it can't tell.
+# Tries once to take an exclusive flock on the open directory at fd $1.
+# Returns 3 when another process has it, and anything else but 0 when it
+# can't tell (not 1 for "busy": bash 3.2 may return that when perl is missing).
 lock_fd() {
   /usr/bin/perl -e 'use Fcntl q(:flock); open(my $dir, q(<&=), $ARGV[0]) or exit 2;
-    exit 0 if flock($dir, $ARGV[1] ? LOCK_EX | LOCK_NB : LOCK_EX);
-    exit($!{EWOULDBLOCK} ? 1 : 2);' "$1" "${2:-}" 2>/dev/null
+    exit 0 if flock($dir, LOCK_EX | LOCK_NB);
+    exit($!{EWOULDBLOCK} ? 3 : 2);' "$1" 2>/dev/null
 }
 
 # Takes the lock on app/ that only one build, test run or --clean may hold.
@@ -185,19 +204,28 @@ lock_fd() {
 # directory itself, so it leaves no file, and the kernel drops it when the
 # last process holding fd 9 ends: swift inherits it, so a build that
 # outlives a killed script still counts. With "nowait", returns 1 when the
-# lock is busy.
+# lock is busy. Otherwise it polls: a process blocked on the lock would
+# outlive a killed script, holding its output and its place in the queue.
+# See run_waiting for why the sleep is a job. Once the lock was seen busy, one
+# attempt that can't tell (perl killed, or not started on a loaded Mac) must
+# not start a second build: only 10 in a row, about 5 s, end the wait.
 lock_app_dir() {
-  local rc=0
+  local rc=0 failed=0
   if { exec 9<"$APP_DIR"; } 2>/dev/null; then
-    lock_fd 9 nowait || rc=$?
+    lock_fd 9 || rc=$?
   else
     rc=2
   fi
-  if [[ "$rc" -eq 1 ]]; then
+  if [[ "$rc" -eq 3 ]]; then
     if [[ "${1:-}" == "nowait" ]]; then return 1; fi
     echo "waiting for another build or test run in app/ to finish" >&2
-    rc=0
-    run_waiting lock_fd 9 || rc=$?
+    while [[ "$rc" -ne 0 && "$failed" -lt 10 ]]; do
+      /bin/sleep 0.5 </dev/null >/dev/null 2>&1 &
+      wait "$!" || true
+      rc=0
+      lock_fd 9 || rc=$?
+      if [[ "$rc" -eq 3 ]]; then failed=0; else failed=$((failed + 1)); fi
+    done
   fi
   if [[ "$rc" -ne 0 ]]; then
     echo "note: could not lock app/; don't run another build or test run at the same time" >&2
@@ -222,7 +250,7 @@ make_run_tmpdir() {
       # Several tries: a build that has just ended, which lock_app_dir may have
       # waited for, can drop its lock on app/ a moment before this one.
       for i in 1 2 3 4 5; do
-        ( exec 8<"$dir" && lock_fd 8 nowait && rm -rf -- "$dir" ) 2>/dev/null && break
+        ( exec 8<"$dir" && lock_fd 8 && rm -rf -- "$dir" ) 2>/dev/null && break
         /bin/sleep 0.1
       done
     done
@@ -232,7 +260,7 @@ make_run_tmpdir() {
     echo "error: could not create a temporary directory in $base" >&2
     exit 1
   fi
-  if { exec 8<"$dir"; } 2>/dev/null; then lock_fd 8 nowait || true; fi
+  if { exec 8<"$dir"; } 2>/dev/null; then lock_fd 8 || true; fi
   export TMPDIR="$dir"
 }
 
