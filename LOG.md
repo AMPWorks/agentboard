@@ -1552,3 +1552,32 @@ agreement) and a security policy that points to GitHub's private reporting, sinc
 another Mac ssh access. README and Help now describe the layered hook install by its files instead
 of by the name of a private repo. Releases are source only: a downloadable app would need a
 Developer ID and notarization to open without warnings.
+
+## 2026-12-27 05:53:41 UTC — A run waiting for the build lock polls for it
+
+A test run stopped with SIGTERM while it waited for the lock on `app/` sometimes left its output
+open, and a test then timed out. The wait was a `perl` process blocked in `flock`, in a process
+group of its own and with the script's stdout and stderr, so whatever ended the script without
+stopping that process left it queued behind the build. `kill -9` does that every time and is now a
+test. What let a SIGTERM do it was never found: neither that timeout nor the one in the test of a
+`swift` that ignores SIGTERM could be reproduced, and signals placed around the fork all worked. The
+second is probably plain slowness: the stop counted rounds rather than seconds. It now goes by the
+clock, and gives up only some seconds after it has sent SIGKILL, so a round that stalls on a loaded
+Mac cannot skip that step.
+
+The scripts now try the lock without blocking, between sleeps of half a second, so nothing outlives
+a killed run by more than one sleep. A long wait makes thousands of attempts, so once the lock was
+seen busy, one that fails for another reason doesn't end the wait: only ten in a row, about five
+seconds, make the run go on without the lock, with a note. `run_waiting`, which runs the SDK check
+and `swift`, polls for its command's end as well, because bash 3.2 can hold back a signal that
+arrives while `wait` starts. With the sleeps in the foreground, stress runs lost one Ctrl-C in 2000
+in `run_waiting` on bash 3.2, and the script ran on to its end; bash 5.3 lost none. Each sleep is
+therefore a background job that the shell waits for, and no signal was lost after that. The `perl`
+attempt itself stays in the foreground: it takes milliseconds, and no loss was seen there. bash 3.2
+is not fully reliable even so: in one of 12000 SIGTERM runs it crashed after its trap had started,
+for a reason not found.
+
+The price is up to half a second before a waiting run starts, up to 0.2 s per polled command and a
+few short processes a second. Waiting runs no longer queue in the kernel, so with several waiting
+the next is whichever tries first. The job is also started with stderr on `/dev/null` until the
+command itself runs, because bash now and then printed a harmless "child setpgid" error there.

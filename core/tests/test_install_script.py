@@ -2855,9 +2855,10 @@ esac''')
         if held:
             _wait_until(lambda: not self.leftover_processes())
 
-    def run_script(self, co, name, *args, merge=False, **extra_env):
+    def run_script(self, co, name, *args, merge=False, shell=None, **extra_env):
         return subprocess.run(
-            [str(co / "scripts" / name), *args], env=self.env(**extra_env), cwd=self.tmp,
+            [*([shell] if shell else []), str(co / "scripts" / name), *args],
+            env=self.env(**extra_env), cwd=self.tmp,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT if merge else subprocess.PIPE,
             text=True, timeout=60,
         )
@@ -3801,6 +3802,7 @@ def _wait_until(condition, timeout=15):
 
 
 _RUNS = (("swift-test.sh", ()), ("build-app.sh", ("--no-install",)))
+_SHELLS = ("/bin/bash", None)  # macOS's own 3.2, and the first bash on PATH
 _KEEP = ".keep-directory"
 
 
@@ -3889,19 +3891,23 @@ class RunLeavesNothingBehindTests(unittest.TestCase):
         self._assert_nothing_runs(tc)
         self.assertEqual(tc.temp_trees(), before)
 
-    @_each_script
-    def test_ctrl_c_stops_the_build_and_cleans_up(self, script, args, tc, co):
-        tc.flag("compiler")
-        before = tc.temp_trees()
-        proc = tc.start_script(self, co, script, *args)
-        _wait_until(tc.swift_starts)
-        _wait_until(lambda: sum("perl -e" in p for p in tc.leftover_processes()) >= 2)
-        os.killpg(proc.pid, signal.SIGINT)
-        _, err = proc.communicate(timeout=20)
-        self.assertEqual((proc.returncode, err), (130, ""))
-        self._assert_nothing_runs(tc)
-        self.assertEqual(tc.temp_trees(), before)
-        self.assertTrue(self._log(co, script).is_file(), "an interrupted run keeps its log")
+    def test_ctrl_c_stops_the_build_and_cleans_up(self):
+        for script, args in _RUNS:
+            for shell in _SHELLS:
+                with self.subTest(script=script, shell=shell):
+                    tc, co = self._toolchain()
+                    tc.flag("compiler")
+                    before = tc.temp_trees()
+                    proc = tc.start_script(self, co, script, *args, shell=shell)
+                    _wait_until(tc.swift_starts)
+                    _wait_until(lambda: sum("perl -e" in p for p in tc.leftover_processes()) >= 2)
+                    os.killpg(proc.pid, signal.SIGINT)
+                    _, err = proc.communicate(timeout=20)
+                    self.assertEqual((proc.returncode, err), (130, ""))
+                    self._assert_nothing_runs(tc)
+                    self.assertEqual(tc.temp_trees(), before)
+                    self.assertTrue(self._log(co, script).is_file(),
+                                    "an interrupted run keeps its log")
 
     @_each_script
     def test_term_during_the_sdk_check_cleans_up(self, script, args, tc, co):
@@ -4068,19 +4074,49 @@ class AppDirLockTests(unittest.TestCase):
         self.assertEqual(waiter.returncode, 0)
         self.assertEqual(list(self.tc.tmpdir.iterdir()), [], "the killed run's folder went too")
 
-    def test_an_interrupted_waiter_leaves_the_holder_and_its_log_alone(self):
-        holder = self._hold(*_RUNS[0])
-        log = self.co / "app" / "build" / "swift-test.log"
-        waiter = self.tc.start_script(self, self.co, "swift-test.sh")
+    def _each_waiter(self):
+        """Each script under each shell, as (script, args, shell)."""
+        return [(*run, shell) for run in _RUNS for shell in _SHELLS]
+
+    def _start_waiter(self, script, args, shell):
+        waiter = self.tc.start_script(self, self.co, script, *args, shell=shell)
         self.assertEqual(waiter.stderr.readline(), self.WAITING)
-        waiter.send_signal(signal.SIGTERM)
-        waiter.communicate(timeout=20)
-        self.assertEqual(waiter.returncode, 143)
-        self.assertTrue(log.is_file())
+        return waiter
+
+    def _assert_ends_alone(self, waiter, holder, status):
+        """The stopped waiter ends with status, prints nothing more, and
+        leaves no process: one that held its output would time this out, and
+        any other is in the group it leads (its command line need not name
+        the temp dir, so leftover_processes() could miss it)."""
+        _, err = waiter.communicate(timeout=20)
+        self.assertEqual((waiter.returncode, err), (status, ""))
+        _wait_until(lambda: not subprocess.run(["pgrep", "-g", str(waiter.pid)],
+                                               capture_output=True).stdout, timeout=5)
         self.assertIsNone(holder.poll())
-        (self.tc.state / "hold").unlink()
-        holder.communicate(timeout=20)
-        self.assertEqual(holder.returncode, 0)
+
+    def test_an_interrupted_waiter_leaves_the_holder_and_its_log_alone(self):
+        log = self.co / "app" / "build" / "swift-test.log"
+        for script, args, shell in self._each_waiter():
+            holder = self._hold(*_RUNS[0])
+            for send, sig, status in ((os.kill, signal.SIGTERM, 143),
+                                      (os.killpg, signal.SIGINT, 130)):
+                with self.subTest(script=script, shell=shell, signal=sig.name):
+                    waiter = self._start_waiter(script, args, shell)
+                    send(waiter.pid, sig)
+                    self._assert_ends_alone(waiter, holder, status)
+                    self.assertTrue(log.is_file())
+            (self.tc.state / "hold").unlink()
+            holder.communicate(timeout=20)
+            self.assertEqual(holder.returncode, 0)
+
+    def test_a_killed_waiter_leaves_nothing_behind(self):
+        holder = self._hold(*_RUNS[0])
+        for script, args, shell in self._each_waiter():
+            with self.subTest(script=script, shell=shell):
+                waiter = self._start_waiter(script, args, shell)
+                time.sleep(0.5)
+                waiter.kill()
+                self._assert_ends_alone(waiter, holder, -signal.SIGKILL)
 
     def test_clean_waits_unless_told_not_to(self):
         holder = self._hold("build-app.sh", ("--no-install",))
@@ -4099,13 +4135,109 @@ class AppDirLockTests(unittest.TestCase):
         self.assertFalse(build.exists())
 
     def test_without_perl_the_run_goes_on_with_a_note(self):
-        for script, args in _RUNS:
-            with self.subTest(script=script):
+        for script, args, shell in self._each_waiter():
+            with self.subTest(script=script, shell=shell):
                 path = self.co / "scripts" / script
                 path.write_text(path.read_text().replace("/usr/bin/perl", "/nonexistent/perl"))
-                r = self.tc.run_script(self.co, script, *args)
+                r = self.tc.run_script(self.co, script, *args, shell=shell)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertIn("note: could not lock app/", _one_line(r.stderr))
+
+    def test_only_repeated_failures_end_the_wait_for_a_busy_lock(self):
+        # perl fails once for each file in this folder, and then works again.
+        failures = self.tc.state / "perl-failures"
+        failures.mkdir()
+        perl = self.tc.tmp / "failing-perl"
+        _write_executable(perl, f"""#!/bin/bash
+for f in "{failures}"/*; do rm "$f" 2>/dev/null && exit 1; done
+exec /usr/bin/perl "$@"
+""")
+        for script, _ in _RUNS:
+            path = self.co / "scripts" / script
+            path.write_text(path.read_text().replace("/usr/bin/perl", str(perl)))
+        for shell in _SHELLS:
+            for count, gives_up in ((3, False), (500, True)):
+                with self.subTest(shell=shell, failures=count):
+                    holder = self._hold("build-app.sh", ("--no-install",))
+                    started = len(self.tc.swift_starts())
+                    waiter = self._start_waiter("swift-test.sh", (), shell)
+                    for i in range(count):
+                        (failures / str(i)).touch()
+                    if gives_up:
+                        _wait_until(lambda: len(self.tc.swift_starts()) > started, timeout=30)
+                        self.assertIsNone(holder.poll())
+                        for path in failures.iterdir():
+                            path.unlink(missing_ok=True)
+                    else:
+                        _wait_until(lambda: not list(failures.iterdir()))
+                        time.sleep(1)
+                        self.assertEqual(len(self.tc.swift_starts()), started)
+                    (self.tc.state / "hold").unlink()
+                    holder.communicate(timeout=20)
+                    _, err = waiter.communicate(timeout=20)
+                    self.assertEqual((holder.returncode, waiter.returncode), (0, 0))
+                    if gives_up:
+                        self.assertIn("note: could not lock app/", _one_line(err))
+                    else:
+                        self.assertEqual(err, "")
+
+
+@unittest.skipUnless(sys.platform == "darwin", "build-app.sh/swift-test.sh are macOS-only")
+class RunWaitingTests(unittest.TestCase):
+    def test_output_and_status_reach_the_caller(self):
+        # `set -m` can make bash print "child setpgid ... Operation not
+        # permitted" at the fork, too rarely to wait for here: so also check
+        # that the job starts with stderr on /dev/null, the command's on fd 3.
+        start = '  { { set +m; "$@" 2>&3 3>&-; } </dev/null & } 3>&2 2>/dev/null\n'
+        for source in _SDK_HELPER_SCRIPTS:
+            function = _extract_function("run_waiting", source=source)
+            self.assertIn(start, function)
+            for shell in _SHELLS:
+                with self.subTest(script=source.name, shell=shell):
+                    r = subprocess.run(
+                        [shell or "bash", "-c", "set -euo pipefail\n" + function + """
+command() { echo out; echo err >&2; return 7; }
+slow() { /bin/sleep 0.7; return 5; }  # ends while the shell waits for a poll's sleep
+rc=0
+run_waiting command || rc=$?
+echo "rc=$rc"
+run_waiting slow || rc=$?
+echo "rc=$rc"
+run_waiting true
+"""], capture_output=True, text=True, timeout=20)
+                    self.assertEqual((r.returncode, r.stdout, r.stderr),
+                                     (0, "out\nrc=7\nrc=5\n", "err\n"))
+
+
+@unittest.skipUnless(sys.platform == "darwin", "build-app.sh/swift-test.sh are macOS-only")
+class StopRunTests(unittest.TestCase):
+    def test_a_stalled_round_does_not_skip_the_kill(self):
+        # The first round's sleep "takes" 20 s: assigning SECONDS moves the
+        # shell's clock on.
+        ready = _tmpdir(self, "agentboard-stop-run-") / "ready"
+        for source in _SDK_HELPER_SCRIPTS:
+            stop_run = _extract_function("stop_run", source=source)
+            self.assertIn("/bin/sleep 0.1\n", stop_run)
+            functions = (_extract_function("process_tree", source=source)
+                         + stop_run.replace("/bin/sleep 0.1\n", "stall\n"))
+            for shell in _SHELLS:
+                with self.subTest(script=source.name, shell=shell):
+                    ready.unlink(missing_ok=True)
+                    r = subprocess.run(
+                        [shell or "bash", "-c", functions + """
+rounds=0
+stall() {
+  rounds=$((rounds + 1))
+  if [[ "$rounds" -eq 1 ]]; then SECONDS=$((SECONDS + 20)); fi
+  /bin/sleep 0.1
+}
+/usr/bin/perl -e '$SIG{TERM} = "IGNORE"; open(my $f, ">", $ARGV[0]); close $f; sleep 30' "$1" >/dev/null 2>&1 &
+pid=$!
+while [[ ! -e "$1" ]]; do /bin/sleep 0.05; done
+stop_run 2>/dev/null
+if kill -0 "$pid" 2>/dev/null; then echo alive; kill -KILL "$pid"; else echo gone; fi
+""", "stop-run", str(ready)], capture_output=True, text=True, timeout=25)
+                    self.assertEqual(r.stdout, "gone\n", r.stderr)
 
 
 @unittest.skipUnless(sys.platform == "darwin", "build-app.sh/swift-test.sh are macOS-only")

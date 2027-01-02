@@ -113,7 +113,8 @@ are interrupted:
 - App tests make temp files in `TestTemp.directory`, never in `FileManager`'s
   `temporaryDirectory` or `NSTemporaryDirectory()`, which ignore `TMPDIR` too.
 - An interrupted script stops the whole build itself: SwiftPM leaves its compilers running when
-  it gets a signal.
+  it gets a signal. A run waiting for the lock on `app/` (below) leaves nothing behind either, even
+  after a `kill -9`.
 
 Both scripts lock `app/`, so a second run in the same checkout prints a line and waits. SwiftPM's
 own lock is a file in `$TMPDIR` and can't do that between private ones. A bare `swift build` or
