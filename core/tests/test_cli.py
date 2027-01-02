@@ -3648,6 +3648,12 @@ class FocusResumeTests(AgentBoardTestCase):
 
     @unittest.skipUnless(shutil.which("osacompile"), "requires macOS osacompile")
     def test_iterm_focus_script_compiles(self):
+        # osacompile reads iTerm's own terms (session, tty, ...) from the app.
+        # Asking for its id finds the app without starting it.
+        found = subprocess.run(["osascript", "-e", 'id of application "iTerm2"'],
+                               capture_output=True, text=True, timeout=30)
+        if "(-1728)" in found.stderr:
+            self.skipTest("iTerm is not installed, and its script compiles only against the app")
         with tempfile.TemporaryDirectory() as d:
             out = os.path.join(d, "test.scpt")
             proc = subprocess.run(

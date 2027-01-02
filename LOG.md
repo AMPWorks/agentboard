@@ -1582,6 +1582,23 @@ few short processes a second. Waiting runs no longer queue in the kernel, so wit
 the next is whichever tries first. The job is also started with stderr on `/dev/null` until the
 command itself runs, because bash now and then printed a harmless "child setpgid" error there.
 
+## 2026-12-27 06:23:22 UTC — Both test suites run in GitHub Actions
+
+Only the licence check ran in CI, so a pull request showed nothing about the tests. `tests.yml` now
+runs the Python suite and the Swift tests on every pull request and every push to `main`, as two
+parallel jobs so that one failing does not hide the other. Both use GitHub's hosted `macos-26`
+runners, named rather than `macos-latest` so the image changes only when we change it. A fork's pull
+request runs its own code, which rules out a self-hosted Mac, `pull_request_target` and secrets. The
+Python job uses 3.11, the oldest supported version, and builds the app first: that checks the release
+build and leaves a warm build for the tests that build it under a time limit.
+
+Two tests assumed a developer's Mac. The iTerm script compiles only against the terms in the
+installed app, so that test now skips where iTerm is missing. The other found a real defect: the
+runner's `bash` is macOS's own 3.2, which returns 1 for a missing command where newer ones return 127,
+and the build lock read that 1 as "another build has it". The lock fix is a separate change. The
+image's ssh has no post-quantum key type, so the tests that use one skip there and still need a
+newer Mac.
+
 ## 2026-12-27 06:40:22 UTC — An app icon, drawn by a script and committed as a file
 
 The bundle had no icon, so Finder, notifications and System Settings showed the generic one. The icon
