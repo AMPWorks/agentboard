@@ -1581,3 +1581,23 @@ The price is up to half a second before a waiting run starts, up to 0.2 s per po
 few short processes a second. Waiting runs no longer queue in the kernel, so with several waiting
 the next is whichever tries first. The job is also started with stderr on `/dev/null` until the
 command itself runs, because bash now and then printed a harmless "child setpgid" error there.
+
+## 2026-12-27 06:40:22 UTC — An app icon, drawn by a script and committed as a file
+
+The bundle had no icon, so Finder, notifications and System Settings showed the generic one. The icon
+is now three board rows on a dark rounded square, each a status dot (needs you, review, running) and a
+bar. `scripts/make-app-icon.swift` draws it and the resulting `AppIcon.icns` is committed;
+`build-app.sh` copies it and names it in Info.plist, and a missing file stops the build. A plain `.icns`
+was chosen over an asset catalog because compiling a catalog needs `actool`, which comes only with full
+Xcode, and the build has to work with the Command Line Tools. The cost is no separate dark or tinted
+variants. The menu bar glyph could not be reused: it is an SF Symbol, which Apple's licence does not
+allow in app icons.
+
+The file leaves out two of the usual ten images, 16 and 32 pt at 1x. On macOS 27, Finder's version of
+an icon that has them shows a shrunken copy on a gray plate at those sizes on a non-Retina display,
+whichever size or encoding the image had; without them the system scales a larger image down cleanly. The
+cost is that those two sizes are not drawn pixel by pixel.
+
+The About window shows the icon in place of the glyph. It decides by the Info.plist key, not by
+`NSApp.applicationIconImage`, which is a generic icon rather than nil when there is no bundle, so the
+bare binary keeps the glyph.

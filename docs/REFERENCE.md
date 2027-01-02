@@ -219,8 +219,8 @@ and re-run `install.sh` (or set `AGENTBOARD_CORE_DIR` to a new location instead)
 
 `install.sh` builds the app only through `scripts/build-app.sh [--no-install] [--prefix DIR]
 [--verbose]`, which runs `swift build -c release` in `app/`, assembles
-`app/build/AgentBoard.app` (bundled `core/` CLI, `Info.plist`, ad-hoc signature) and, without
-`--no-install`, copies it to `--prefix` (default `~/Applications`). It is quiet: on success it
+`app/build/AgentBoard.app` (bundled `core/` CLI, the app icon `app/Resources/AppIcon.icns`,
+`Info.plist`, ad-hoc signature) and, without `--no-install`, copies it to `--prefix` (default `~/Applications`). It is quiet: on success it
 prints one line (`built app/build/AgentBoard.app`, or `built and installed <path>`); on failure,
 the compiler's `error:` lines and `full log: app/build/build-app.log`. That log holds the step
 lines and the full `swift build` output, and is kept only when the build fails or is interrupted.
@@ -1445,9 +1445,10 @@ popover's Updates header and search field open the matching topic. The same gear
 **Settings…**, **About AgentBoard** and **Open Log** and holds **Quit AgentBoard**, and every control
 in the app has a tooltip saying what it does.
 
-**About AgentBoard** shows the version with the commit it was built from (`Version 1.0.0 (abc1234)`;
+**About AgentBoard** shows the app icon, the version with the commit it was built from (`Version 1.0.0 (abc1234)`;
 see [Building the app](#building-the-app)), the author, the copyright and the licence, with links to
-the licence, the repository and its issues. A bare binary run from `app/.build` says `Development build`.
+the licence, the repository and its issues. A bare binary run from `app/.build` says `Development build`
+and shows the menu bar glyph instead of the icon.
 `agentboard --version` prints the version (without the commit), author, copyright and licence.
 
 The guide mirrors this reference (`app/Sources/AgentBoard/Help/HelpContent.swift`); tests check that

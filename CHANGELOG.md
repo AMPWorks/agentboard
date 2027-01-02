@@ -18,6 +18,7 @@ Claude Code and Codex CLI session on your Mac.
 - PR buttons (with the GitHub CLI), links from your own tools, and titles that follow the work.
 - Updates: the few messages worth reading from sessions that run unattended.
 - Pairing: several Macs show each other's sessions, synced directly over ssh.
+- An app icon of its own in Finder, notifications and System Settings.
 - No server, no account and no telemetry. [Privacy](README.md#privacy) lists what uses the network.
 
 **Requirements**

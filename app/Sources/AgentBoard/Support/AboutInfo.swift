@@ -24,11 +24,16 @@ struct AboutInfo: Equatable, Sendable {
     /// Info.plist.
     let versionText: String
 
+    /// The bundle's icon file, or nil for the bare binary, which has none.
+    /// `NSApp.applicationIconImage` can't tell: it falls back to a generic icon.
+    let iconFile: String?
+
     init(infoDictionary: [String: Any]?) {
         func value(_ key: String) -> String? {
             guard let text = infoDictionary?[key] as? String, !text.isEmpty else { return nil }
             return text
         }
+        iconFile = value("CFBundleIconFile")
         guard let version = value("CFBundleShortVersionString") else {
             versionText = "Development build"
             return

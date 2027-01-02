@@ -29,6 +29,13 @@ struct AboutInfoTests {
         #expect(text(["CFBundleShortVersionString": "", "AgentBoardCommit": "abc1234"]) == "Development build")
     }
 
+    @Test func theIconFile() {
+        #expect(AboutInfo(infoDictionary: ["CFBundleIconFile": "AppIcon"]).iconFile == "AppIcon")
+        #expect(AboutInfo(infoDictionary: ["CFBundleIconFile": ""]).iconFile == nil)
+        #expect(AboutInfo(infoDictionary: ["CFBundleShortVersionString": "1.0.0"]).iconFile == nil)
+        #expect(AboutInfo(infoDictionary: nil).iconFile == nil)
+    }
+
     @Test func theLinks() {
         #expect(AboutInfo.repositoryURL.absoluteString == "https://\(AboutInfo.repositoryName)")
         #expect(AboutInfo.issuesURL == AboutInfo.repositoryURL.appendingPathComponent("issues"))
